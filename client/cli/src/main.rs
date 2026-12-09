@@ -75,7 +75,11 @@ enum Commands {
         ///   relay: every forwarded packet is judged in user space. Slower,
         ///     but also catches destinations dialled by IP without DNS.
         /// Falls back to relay automatically when the firmware has no ipset.
-        #[arg(long = "gateway-mode", requires = "gateway", default_value = "kernel-split")]
+        #[arg(
+            long = "gateway-mode",
+            requires = "gateway",
+            default_value = "kernel-split"
+        )]
         gateway_mode: String,
     },
     /// Run as server (auto / load / interactive)

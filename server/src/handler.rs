@@ -258,21 +258,16 @@ where
     let mut fw = frame_writer;
     let recv_handle = tokio::spawn(async move {
         let mut buf = vec![0u8; MAX_FRAME_PAYLOAD];
-        loop {
-            match resp_socket.recv_from(&mut buf).await {
-                Ok((n, _peer)) => {
-                    let data = Bytes::copy_from_slice(&buf[..n]);
-                    let frame = Frame {
-                        version: phantom_core::constants::PROTOCOL_VERSION,
-                        stream_id,
-                        flags: FrameFlags::UDP | FrameFlags::DATA,
-                        payload: data,
-                    };
-                    if fw.write_frame(&frame).await.is_err() || fw.flush().await.is_err() {
-                        break;
-                    }
-                }
-                Err(_) => break,
+        while let Ok((n, _peer)) = resp_socket.recv_from(&mut buf).await {
+            let data = Bytes::copy_from_slice(&buf[..n]);
+            let frame = Frame {
+                version: phantom_core::constants::PROTOCOL_VERSION,
+                stream_id,
+                flags: FrameFlags::UDP | FrameFlags::DATA,
+                payload: data,
+            };
+            if fw.write_frame(&frame).await.is_err() || fw.flush().await.is_err() {
+                break;
             }
         }
     });
@@ -416,7 +411,7 @@ where
     let targets: Vec<&str> = client_targets
         .iter()
         .map(String::as_str)
-        .chain(verification_url.into_iter())
+        .chain(verification_url)
         .chain(DEFAULT_HELLO_TARGETS.iter().copied())
         .collect();
 
@@ -536,12 +531,12 @@ async fn http_probe(url: &str) -> Result<String> {
     if !response.starts_with("HTTP/1.0 200") && !response.starts_with("HTTP/1.1 200") {
         return Err(PhantomError::Protocol(format!(
             "Unexpected response: {}",
-            response.lines().next().unwrap_or("empty").to_string()
+            response.lines().next().unwrap_or("empty")
         )));
     }
 
     // Return the first line of the body as the snippet.
-    let body = response.splitn(2, "\r\n\r\n").nth(1).unwrap_or("");
+    let body = response.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
     let snippet = body.lines().next().unwrap_or("").to_string();
     if snippet.is_empty() {
         Ok("200 OK".to_string())

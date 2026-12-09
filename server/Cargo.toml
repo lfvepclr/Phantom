@@ -2,6 +2,7 @@
 name = "phantom-server"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [lib]
 name = "phantom_server"

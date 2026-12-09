@@ -247,7 +247,8 @@ impl TrafficStats {
     }
 
     pub fn record_retransmit_suppressed(&self, count: u64) {
-        self.retransmit_suppressed.fetch_add(count, Ordering::Relaxed);
+        self.retransmit_suppressed
+            .fetch_add(count, Ordering::Relaxed);
     }
 
     pub fn record_retransmit_budget_rst(&self) {

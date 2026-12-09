@@ -22,6 +22,7 @@ default-members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
 license = "MIT"
 
 [workspace.dependencies]
@@ -31,7 +32,7 @@ tokio = { version = "1", features = ["full"] }
 # Serialization
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.8"
+toml = "1"
 
 # Error handling
 thiserror = "2"
@@ -41,15 +42,16 @@ anyhow = "1"
 bytes = "1"
 
 # Crypto
-snow = { version = "0.9", features = ["risky-raw-split"] }
-base64 = "0.22"
-aes-gcm = "0.10"
-chacha20poly1305 = "0.10"
-ascon-aead = "0.5"
-aead = "0.5"
-hkdf = "0.12"
-sha2 = "0.10"
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+snow = { version = "0.10", features = ["risky-raw-split"] }
+base64 = "0.23"
+aes-gcm = "0.11"
+chacha20poly1305 = "0.11"
+ascon-aead = "0.6"
+aead = "0.6"
+hkdf = "0.13"
+sha2 = "0.11"
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+rand = "0.10"
 cfg-if = "1"
 zeroize = { version = "1.8", features = ["derive"] }
 
@@ -65,7 +67,7 @@ hyphae-handshake = "0.1.0-beta.0"
 # Raw socket options (SO_SNDBUF/SO_RCVBUF sized to the path BDP)
 # "all" exposes the cross-platform socket options (TCP keepalive retries here);
 # the default feature set only covers a subset.
-socket2 = { version = "0.5", features = ["all"] }
+socket2 = { version = "0.6", features = ["all"] }
 libc = "0.2"
 
 # Logging
@@ -83,9 +85,6 @@ async-trait = "0.1"
 
 # Bitflags
 bitflags = "2"
-
-# Lock-free structures
-crossbeam-queue = "0.3"
 
 # Benchmark
 divan = "0.1"

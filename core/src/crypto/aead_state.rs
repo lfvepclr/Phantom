@@ -1,5 +1,5 @@
 use crate::{PhantomError, Result};
-use aead::{Aead, AeadInPlace, KeyInit};
+use aead::{Aead, AeadInOut, KeyInit};
 use aes_gcm::{Aes128Gcm, Aes256Gcm};
 use ascon_aead::{AsconAead128, AsconAead128Nonce, AsconAead128Tag};
 use chacha20poly1305::ChaCha20Poly1305;
@@ -63,23 +63,27 @@ impl AeadState {
         let nonce = self.next_nonce();
         match &self.cipher {
             OwnedCipher::Aes256Gcm(c) => {
-                let n = aes_gcm::Nonce::from_slice(&nonce[..12]);
-                c.encrypt(n, plaintext)
+                let n = aes_gcm::Nonce::try_from(&nonce[..12])
+                    .map_err(|_| PhantomError::Crypto("invalid AES-GCM nonce length".into()))?;
+                c.encrypt(&n, plaintext)
                     .map_err(|e| PhantomError::Crypto(format!("AES-256-GCM encrypt: {}", e)))
             }
             OwnedCipher::Aes128Gcm(c) => {
-                let n = aes_gcm::Nonce::from_slice(&nonce[..12]);
-                c.encrypt(n, plaintext)
+                let n = aes_gcm::Nonce::try_from(&nonce[..12])
+                    .map_err(|_| PhantomError::Crypto("invalid AES-GCM nonce length".into()))?;
+                c.encrypt(&n, plaintext)
                     .map_err(|e| PhantomError::Crypto(format!("AES-128-GCM encrypt: {}", e)))
             }
             OwnedCipher::Ascon128(c) => {
-                let n = AsconAead128Nonce::from_slice(&nonce[..16]);
-                c.encrypt(n, plaintext)
+                let n = AsconAead128Nonce::try_from(&nonce[..16])
+                    .map_err(|_| PhantomError::Crypto("invalid ASCON nonce length".into()))?;
+                c.encrypt(&n, plaintext)
                     .map_err(|e| PhantomError::Crypto(format!("ASCON-128 encrypt: {}", e)))
             }
             OwnedCipher::ChaCha20Poly(c) => {
-                let n = chacha20poly1305::Nonce::from_slice(&nonce[..12]);
-                c.encrypt(n, plaintext)
+                let n = chacha20poly1305::Nonce::try_from(&nonce[..12])
+                    .map_err(|_| PhantomError::Crypto("invalid ChaCha20 nonce length".into()))?;
+                c.encrypt(&n, plaintext)
                     .map_err(|e| PhantomError::Crypto(format!("ChaCha20 encrypt: {}", e)))
             }
         }
@@ -93,31 +97,43 @@ impl AeadState {
 
         match &self.cipher {
             OwnedCipher::Aes256Gcm(c) => {
-                let n = aes_gcm::Nonce::from_slice(&nonce[..12]);
-                let tag = c.encrypt_in_place_detached(n, b"", payload).map_err(|e| {
-                    PhantomError::Crypto(format!("AES-256-GCM encrypt_in_place: {}", e))
-                })?;
+                let n = aes_gcm::Nonce::try_from(&nonce[..12])
+                    .map_err(|_| PhantomError::Crypto("invalid AES-GCM nonce length".into()))?;
+                let tag = c
+                    .encrypt_inout_detached(&n, b"", payload.as_mut_slice().into())
+                    .map_err(|e| {
+                        PhantomError::Crypto(format!("AES-256-GCM encrypt_in_place: {}", e))
+                    })?;
                 payload.extend_from_slice(&tag);
             }
             OwnedCipher::Aes128Gcm(c) => {
-                let n = aes_gcm::Nonce::from_slice(&nonce[..12]);
-                let tag = c.encrypt_in_place_detached(n, b"", payload).map_err(|e| {
-                    PhantomError::Crypto(format!("AES-128-GCM encrypt_in_place: {}", e))
-                })?;
+                let n = aes_gcm::Nonce::try_from(&nonce[..12])
+                    .map_err(|_| PhantomError::Crypto("invalid AES-GCM nonce length".into()))?;
+                let tag = c
+                    .encrypt_inout_detached(&n, b"", payload.as_mut_slice().into())
+                    .map_err(|e| {
+                        PhantomError::Crypto(format!("AES-128-GCM encrypt_in_place: {}", e))
+                    })?;
                 payload.extend_from_slice(&tag);
             }
             OwnedCipher::Ascon128(c) => {
-                let n = AsconAead128Nonce::from_slice(&nonce[..16]);
-                let tag = c.encrypt_in_place_detached(n, b"", payload).map_err(|e| {
-                    PhantomError::Crypto(format!("ASCON-128 encrypt_in_place: {}", e))
-                })?;
+                let n = AsconAead128Nonce::try_from(&nonce[..16])
+                    .map_err(|_| PhantomError::Crypto("invalid ASCON nonce length".into()))?;
+                let tag = c
+                    .encrypt_inout_detached(&n, b"", payload.as_mut_slice().into())
+                    .map_err(|e| {
+                        PhantomError::Crypto(format!("ASCON-128 encrypt_in_place: {}", e))
+                    })?;
                 payload.extend_from_slice(&tag);
             }
             OwnedCipher::ChaCha20Poly(c) => {
-                let n = chacha20poly1305::Nonce::from_slice(&nonce[..12]);
-                let tag = c.encrypt_in_place_detached(n, b"", payload).map_err(|e| {
-                    PhantomError::Crypto(format!("ChaCha20 encrypt_in_place: {}", e))
-                })?;
+                let n = chacha20poly1305::Nonce::try_from(&nonce[..12])
+                    .map_err(|_| PhantomError::Crypto("invalid ChaCha20 nonce length".into()))?;
+                let tag = c
+                    .encrypt_inout_detached(&n, b"", payload.as_mut_slice().into())
+                    .map_err(|e| {
+                        PhantomError::Crypto(format!("ChaCha20 encrypt_in_place: {}", e))
+                    })?;
                 payload.extend_from_slice(&tag);
             }
         }
@@ -130,23 +146,27 @@ impl AeadState {
         let nonce = self.next_nonce();
         match &self.cipher {
             OwnedCipher::Aes256Gcm(c) => {
-                let n = aes_gcm::Nonce::from_slice(&nonce[..12]);
-                c.decrypt(n, ciphertext)
+                let n = aes_gcm::Nonce::try_from(&nonce[..12])
+                    .map_err(|_| PhantomError::Crypto("invalid AES-GCM nonce length".into()))?;
+                c.decrypt(&n, ciphertext)
                     .map_err(|e| PhantomError::Crypto(format!("AES-256-GCM decrypt: {}", e)))
             }
             OwnedCipher::Aes128Gcm(c) => {
-                let n = aes_gcm::Nonce::from_slice(&nonce[..12]);
-                c.decrypt(n, ciphertext)
+                let n = aes_gcm::Nonce::try_from(&nonce[..12])
+                    .map_err(|_| PhantomError::Crypto("invalid AES-GCM nonce length".into()))?;
+                c.decrypt(&n, ciphertext)
                     .map_err(|e| PhantomError::Crypto(format!("AES-128-GCM decrypt: {}", e)))
             }
             OwnedCipher::Ascon128(c) => {
-                let n = AsconAead128Nonce::from_slice(&nonce[..16]);
-                c.decrypt(n, ciphertext)
+                let n = AsconAead128Nonce::try_from(&nonce[..16])
+                    .map_err(|_| PhantomError::Crypto("invalid ASCON nonce length".into()))?;
+                c.decrypt(&n, ciphertext)
                     .map_err(|e| PhantomError::Crypto(format!("ASCON-128 decrypt: {}", e)))
             }
             OwnedCipher::ChaCha20Poly(c) => {
-                let n = chacha20poly1305::Nonce::from_slice(&nonce[..12]);
-                c.decrypt(n, ciphertext)
+                let n = chacha20poly1305::Nonce::try_from(&nonce[..12])
+                    .map_err(|_| PhantomError::Crypto("invalid ChaCha20 nonce length".into()))?;
+                c.decrypt(&n, ciphertext)
                     .map_err(|e| PhantomError::Crypto(format!("ChaCha20 decrypt: {}", e)))
             }
         }
@@ -168,33 +188,41 @@ impl AeadState {
 
         match &self.cipher {
             OwnedCipher::Aes256Gcm(c) => {
-                let n = aes_gcm::Nonce::from_slice(&nonce[..12]);
-                let tag = aes_gcm::Tag::from_slice(&tag_bytes[..tag_len]);
-                c.decrypt_in_place_detached(n, b"", payload, &tag)
+                let n = aes_gcm::Nonce::try_from(&nonce[..12])
+                    .map_err(|_| PhantomError::Crypto("invalid AES-GCM nonce length".into()))?;
+                let tag = aes_gcm::Tag::try_from(&tag_bytes[..tag_len])
+                    .map_err(|_| PhantomError::Crypto("invalid AES-GCM tag length".into()))?;
+                c.decrypt_inout_detached(&n, b"", payload.as_mut_slice().into(), &tag)
                     .map_err(|e| {
                         PhantomError::Crypto(format!("AES-256-GCM decrypt_in_place: {}", e))
                     })?;
             }
             OwnedCipher::Aes128Gcm(c) => {
-                let n = aes_gcm::Nonce::from_slice(&nonce[..12]);
-                let tag = aes_gcm::Tag::from_slice(&tag_bytes[..tag_len]);
-                c.decrypt_in_place_detached(n, b"", payload, &tag)
+                let n = aes_gcm::Nonce::try_from(&nonce[..12])
+                    .map_err(|_| PhantomError::Crypto("invalid AES-GCM nonce length".into()))?;
+                let tag = aes_gcm::Tag::try_from(&tag_bytes[..tag_len])
+                    .map_err(|_| PhantomError::Crypto("invalid AES-GCM tag length".into()))?;
+                c.decrypt_inout_detached(&n, b"", payload.as_mut_slice().into(), &tag)
                     .map_err(|e| {
                         PhantomError::Crypto(format!("AES-128-GCM decrypt_in_place: {}", e))
                     })?;
             }
             OwnedCipher::Ascon128(c) => {
-                let n = AsconAead128Nonce::from_slice(&nonce[..16]);
-                let tag = AsconAead128Tag::from_slice(&tag_bytes[..tag_len]);
-                c.decrypt_in_place_detached(n, b"", payload, &tag)
+                let n = AsconAead128Nonce::try_from(&nonce[..16])
+                    .map_err(|_| PhantomError::Crypto("invalid ASCON nonce length".into()))?;
+                let tag = AsconAead128Tag::try_from(&tag_bytes[..tag_len])
+                    .map_err(|_| PhantomError::Crypto("invalid ASCON tag length".into()))?;
+                c.decrypt_inout_detached(&n, b"", payload.as_mut_slice().into(), &tag)
                     .map_err(|e| {
                         PhantomError::Crypto(format!("ASCON-128 decrypt_in_place: {}", e))
                     })?;
             }
             OwnedCipher::ChaCha20Poly(c) => {
-                let n = chacha20poly1305::Nonce::from_slice(&nonce[..12]);
-                let tag = chacha20poly1305::Tag::from_slice(&tag_bytes[..tag_len]);
-                c.decrypt_in_place_detached(n, b"", payload, &tag)
+                let n = chacha20poly1305::Nonce::try_from(&nonce[..12])
+                    .map_err(|_| PhantomError::Crypto("invalid ChaCha20 nonce length".into()))?;
+                let tag = chacha20poly1305::Tag::try_from(&tag_bytes[..tag_len])
+                    .map_err(|_| PhantomError::Crypto("invalid ChaCha20 tag length".into()))?;
+                c.decrypt_inout_detached(&n, b"", payload.as_mut_slice().into(), &tag)
                     .map_err(|e| {
                         PhantomError::Crypto(format!("ChaCha20 decrypt_in_place: {}", e))
                     })?;
@@ -262,7 +290,7 @@ mod tests {
 
     #[test]
     fn in_place_roundtrip() {
-        let key = vec![0x42u8; 32];
+        let key = [0x42u8; 32];
         let prefix = [0x11, 0x22, 0x33, 0x44];
 
         for &cipher in CipherSuite::all_ordered() {

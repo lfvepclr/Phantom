@@ -1,4 +1,4 @@
-use rand::Rng;
+use rand::RngExt;
 use std::cmp;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -205,9 +205,9 @@ async fn proxy_connection(
 }
 
 fn effective_delay(cond: &NetworkCondition) -> Duration {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let jitter = if cond.jitter_ms > 0 {
-        rng.gen_range(0..cond.jitter_ms * 2) as i64 - cond.jitter_ms as i64
+        rng.random_range(0..cond.jitter_ms * 2) as i64 - cond.jitter_ms as i64
     } else {
         0
     };
@@ -216,6 +216,6 @@ fn effective_delay(cond: &NetworkCondition) -> Duration {
 }
 
 fn should_drop(loss_rate: f64) -> bool {
-    let mut rng = rand::thread_rng();
-    rng.r#gen::<f64>() < loss_rate
+    let mut rng = rand::rng();
+    rng.random::<f64>() < loss_rate
 }

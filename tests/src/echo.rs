@@ -125,7 +125,7 @@ pub async fn start_http_echo_server() -> HttpEchoServer {
         .route("/ip", get(|| async { "127.0.0.1" }))
         .route("/echo", post(|body: String| async { body }))
         .route(
-            "/delay/:ms",
+            "/delay/{ms}",
             get(|Path(ms): Path<u64>| async move {
                 tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                 "ok"

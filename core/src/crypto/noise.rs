@@ -54,8 +54,11 @@ impl NoiseInitiator {
                 .map_err(|e| PhantomError::Handshake(format!("Invalid noise pattern: {}", e)))?,
         )
         .local_private_key(&self.local_secret)
+        .map_err(|e| PhantomError::Handshake(format!("Set local key failed: {}", e)))?
         .remote_public_key(&self.remote_public)
-        .psk(PSK_LOCATION, self.psk.as_bytes());
+        .map_err(|e| PhantomError::Handshake(format!("Set remote key failed: {}", e)))?
+        .psk(PSK_LOCATION, self.psk.as_bytes())
+        .map_err(|e| PhantomError::Handshake(format!("Set PSK failed: {}", e)))?;
 
         let mut handshake = builder
             .build_initiator()
@@ -152,7 +155,9 @@ impl NoiseResponder {
                 .map_err(|e| PhantomError::Handshake(format!("Invalid noise pattern: {}", e)))?,
         )
         .local_private_key(&self.local_secret)
-        .psk(PSK_LOCATION, self.psk.as_bytes());
+        .map_err(|e| PhantomError::Handshake(format!("Set local key failed: {}", e)))?
+        .psk(PSK_LOCATION, self.psk.as_bytes())
+        .map_err(|e| PhantomError::Handshake(format!("Set PSK failed: {}", e)))?;
 
         let mut handshake = builder
             .build_responder()

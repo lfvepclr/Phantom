@@ -1,6 +1,6 @@
 use crate::{PhantomError, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rand_core::{OsRng, RngCore};
+use rand::RngExt;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -24,7 +24,7 @@ pub struct Psk([u8; 32]);
 impl Psk {
     pub fn generate() -> Self {
         let mut bytes = [0u8; 32];
-        OsRng.fill_bytes(&mut bytes);
+        rand::rng().fill(&mut bytes);
         Self(bytes)
     }
 
@@ -78,7 +78,7 @@ pub struct KeyPair {
 
 impl KeyPair {
     pub fn generate() -> Result<Self> {
-        let secret = StaticSecret::random_from_rng(OsRng);
+        let secret = StaticSecret::random_from_rng(&mut rand::rng());
         let public = PublicKey::from(&secret);
         Ok(Self {
             public: public.to_bytes(),

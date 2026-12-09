@@ -6,11 +6,11 @@ use tracing;
 
 use crate::failover::FailoverManager;
 use crate::hello::verify_server_connection;
-use phantom_core::CipherPreference;
 use crate::http_proxy::handle_inbound;
 use crate::quic_pool::QuicPool;
 use crate::tcp_pool::TcpSessionPool;
 use crate::tun::TunSettings;
+use phantom_core::CipherPreference;
 
 /// Wire the "the active server is down and there is nowhere to fail over to"
 /// hook.
@@ -288,7 +288,11 @@ impl PhantomClient {
                             .map(|a| a.to_string())
                             .collect::<Vec<_>>()
                             .join(", "),
-                        if self.config.client.dns_ipv6_via_tunnel { "forwarded" } else { "suppressed" }
+                        if self.config.client.dns_ipv6_via_tunnel {
+                            "forwarded"
+                        } else {
+                            "suppressed"
+                        }
                     );
                 }
                 Err(e) => tracing::warn!("DNS proxy init failed: {}", e),

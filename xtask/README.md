@@ -30,7 +30,7 @@ cargo xtask clean             # 清理全部构建产物
 
 ## 设计约定
 
-- **宿主机不装交叉 target**：`package server` 在 `deploy/Containerfile`（`rust:1.96-alpine3.18`）里构建，服务器零编译；无容器引擎时加 `--no-container` 才走宿主机 `rust-lld`。
+- **宿主机不装交叉 target**：`package server` 在 `deploy/Containerfile`（`rust:1.100.1-alpine3.18`）里构建，服务器零编译；无容器引擎时加 `--no-container` 才走宿主机 `rust-lld`。
 - **路由器两个形态分开出包**：`package clients koolshare` 走宿主机交叉编译（`rust-lld`，纯 Rust 依赖树），
   一次性构建 aarch64 + armv7 并组装成软件中心能识别的 `.valid` 离线包；手工部署仍是
   `build router` + `deploy/router/install.sh`。

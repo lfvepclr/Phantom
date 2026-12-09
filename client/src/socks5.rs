@@ -1,6 +1,5 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::BytesMut;
-use std::time::Duration;
 use phantom_core::CipherPreference;
 use phantom_core::TransportProtocol;
 use phantom_core::constants::MAX_FRAME_PAYLOAD;
@@ -16,14 +15,15 @@ use phantom_core::transport::Transport;
 use phantom_core::transport::quic::QuicStream;
 use phantom_core::transport::tcp::TcpTransport;
 use phantom_core::{ClientConfig, PhantomError, ProxyAuthConfig, Result, ServerEntry};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::failover::FailoverManager;
 use crate::quic_pool::QuicPool;
 use crate::stats::TrafficStats;
-use crate::udp_relay::{UdpFlowChannels, establish_udp_flow_quic, establish_udp_flow_tcp};
 use crate::tcp_pool::TcpSessionPool;
+use crate::udp_relay::{UdpFlowChannels, establish_udp_flow_quic, establish_udp_flow_tcp};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -891,14 +891,7 @@ pub async fn open_tcp_tunnel(
     }
 
     let transport = TcpTransport::new(std::time::Duration::from_secs(10));
-    establish_tunnel(
-        &transport,
-        server,
-        local_secret,
-        target,
-        cipher_preference,
-    )
-    .await
+    establish_tunnel(&transport, server, local_secret, target, cipher_preference).await
 }
 
 /// Shared tunnel bootstrap: send SYN, expect ACK/RST. Identical on both

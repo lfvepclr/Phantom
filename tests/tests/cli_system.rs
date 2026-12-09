@@ -248,7 +248,7 @@ fn cli_server_auto_port_fallback() {
         let _ = fs::remove_dir_all(&dir);
         return;
     }
-    let _occupier = occupier.unwrap();
+    let mut occupier = occupier.unwrap();
     // Give the holder a moment to bind.
     thread::sleep(Duration::from_millis(200));
 
@@ -266,6 +266,8 @@ fn cli_server_auto_port_fallback() {
 
     let _ = child.kill();
     let _ = child.wait();
+    let _ = occupier.kill();
+    let _ = occupier.wait();
 
     let uri = extract_uri_from_server_toml(&toml_path);
     let entry = parse_phantom_uri(&uri).unwrap();

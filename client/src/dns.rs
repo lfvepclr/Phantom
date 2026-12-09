@@ -333,9 +333,7 @@ impl DnsProxy {
             ));
         }
         let bind_addr: SocketAddr = "0.0.0.0:0".parse().unwrap();
-        let socket = UdpSocket::bind(bind_addr)
-            .await
-            .map_err(|e| PhantomError::Io(e))?;
+        let socket = UdpSocket::bind(bind_addr).await.map_err(PhantomError::Io)?;
         // This socket deliberately talks to the *physical* network. On Android
         // the VPN owns every socket once the TUN is up, so it has to be exempted
         // here or the direct resolver's queries would be captured by our own
@@ -526,7 +524,7 @@ impl DnsProxy {
                 .local_socket
                 .recv_from(&mut buf)
                 .await
-                .map_err(|e| PhantomError::Io(e))?;
+                .map_err(PhantomError::Io)?;
             // The source address is the resolver that actually answered, which
             // is how a demoted one earns its way back into rotation.
             self.note_direct_success(peer).await;
@@ -549,10 +547,10 @@ impl DnsProxy {
         F: FnMut(Bytes, DnsQueryContext, Option<String>, DnsRoute) -> Fut,
         Fut: std::future::Future<Output = Result<()>>,
     {
-        if let Some((ctx, domain, route)) = self.take_pending(&payload).await {
-            if let Err(e) = on_response(Bytes::from(payload), ctx, domain, route).await {
-                tracing::debug!("DNS response callback error: {}", e);
-            }
+        if let Some((ctx, domain, route)) = self.take_pending(&payload).await
+            && let Err(e) = on_response(Bytes::from(payload), ctx, domain, route).await
+        {
+            tracing::debug!("DNS response callback error: {}", e);
         }
     }
 
@@ -1083,7 +1081,7 @@ pub fn build_dns_response_packet(payload: &[u8], ctx: &DnsQueryContext) -> Resul
             let mut pkt = Vec::with_capacity(20 + 8 + payload.len());
             builder
                 .write(&mut pkt, payload)
-                .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+                .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
             Ok(pkt)
         }
         (IpAddr::V6(src_ip), IpAddr::V6(dst_ip)) => {
@@ -1092,7 +1090,7 @@ pub fn build_dns_response_packet(payload: &[u8], ctx: &DnsQueryContext) -> Resul
             let mut pkt = Vec::with_capacity(40 + 8 + payload.len());
             builder
                 .write(&mut pkt, payload)
-                .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+                .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
             Ok(pkt)
         }
         // A v4 query answered from a v6 address (or vice versa) is a bug in
@@ -1172,7 +1170,10 @@ mod tests {
         );
         // The families are distinct keys: the v4 address of the same domain is
         // a separate entry, not an accidental hit.
-        assert_eq!(cache.lookup(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))).await, None);
+        assert_eq!(
+            cache.lookup(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))).await,
+            None
+        );
     }
 
     /// The cache must be bounded: a long session fills it, and eviction picks
@@ -1221,7 +1222,10 @@ mod tests {
         // single-entry eviction instead.
         assert_eq!(cache.lookup(first).await.as_deref(), Some("a.example"));
         cache
-            .insert(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), "c.example".to_string())
+            .insert(
+                IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
+                "c.example".to_string(),
+            )
             .await;
         assert_eq!(cache.len().await, 3, "nothing evicted below the cap");
         assert_eq!(cache.lookup(second).await.as_deref(), Some("b.example"));
@@ -1246,7 +1250,10 @@ mod tests {
     #[test]
     fn query_type_reads_the_question() {
         let response = aaaa_response("ipv6.google.com", "2404:6800:4005:827::200e");
-        assert_eq!(extract_query_domain(&response).map(|(d, _)| d).as_deref(), Some("ipv6.google.com"));
+        assert_eq!(
+            extract_query_domain(&response).map(|(d, _)| d).as_deref(),
+            Some("ipv6.google.com")
+        );
 
         // The built packet ends with the AAAA rdata; its QTYPE is four bytes
         // before the question's end offset.

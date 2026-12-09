@@ -361,7 +361,7 @@ fn check_deps() -> Vec<DepStatus> {
 }
 
 fn print_dep_table(deps: &[DepStatus]) {
-    println!("{:<35} {:<12} {}", "Dependency", "Status", "Hint");
+    println!("{:<35} {:<12} Hint", "Dependency", "Status");
     println!("{}", "-".repeat(80));
     for dep in deps {
         let status = if dep.installed { "OK" } else { "MISSING" };
@@ -867,7 +867,10 @@ fn package_one_client(name: &str, root: &Path, dist: &Path, version: &str) -> Re
             build_mac(true)?;
             let dmg = root.join("client/mac/.build/dist/Phantom.dmg");
             if !dmg.exists() {
-                bail!("DMG 未生成：{}（先跑 scripts/build-mac.sh 看报错）", dmg.display());
+                bail!(
+                    "DMG 未生成：{}（先跑 scripts/build-mac.sh 看报错）",
+                    dmg.display()
+                );
             }
             Ok(vec![stage_artifact(
                 &dmg,
@@ -962,14 +965,14 @@ fn package_client_cli(root: &Path, dist: &Path, version: &str) -> Result<Vec<Pat
     ];
     let mut artifacts = Vec::new();
     for (platform, target) in variants {
-        if let Some(t) = target {
-            if !rustup_target_installed(t) {
-                bail!(
-                    "CLI {} 需要 rustup target add {}（跳过该平台）",
-                    platform,
-                    t
-                );
-            }
+        if let Some(t) = target
+            && !rustup_target_installed(t)
+        {
+            bail!(
+                "CLI {} 需要 rustup target add {}（跳过该平台）",
+                platform,
+                t
+            );
         }
         let mut cmd = cargo_cmd();
         cmd.arg("build")
@@ -1030,7 +1033,10 @@ fn stage_artifact(src: &Path, dist: &Path, name: &str) -> Result<PathBuf> {
     let dst = dist.join(name);
     fs::copy(src, &dst).with_context(|| format!("copy {} -> {}", src.display(), dst.display()))?;
     let digest = pack::sha256_file(&dst)?;
-    fs::write(dist.join(format!("{}.sha256", name)), format!("{}  {}\n", digest, name))?;
+    fs::write(
+        dist.join(format!("{}.sha256", name)),
+        format!("{}  {}\n", digest, name),
+    )?;
     println!(
         "  源文件：{} （{:.2} MiB）",
         src.display(),
@@ -1041,7 +1047,10 @@ fn stage_artifact(src: &Path, dist: &Path, name: &str) -> Result<PathBuf> {
 
 fn write_sha256(dist: &Path, artifact: &Path, name: &str) -> Result<()> {
     let digest = pack::sha256_file(artifact)?;
-    fs::write(dist.join(format!("{}.sha256", name)), format!("{}  {}\n", digest, name))?;
+    fs::write(
+        dist.join(format!("{}.sha256", name)),
+        format!("{}  {}\n", digest, name),
+    )?;
     Ok(())
 }
 
@@ -1056,7 +1065,7 @@ fn build_mac(release: bool) -> Result<()> {
     if !release {
         cmd.arg("--debug");
     }
-    cmd.current_dir(&root);
+    cmd.current_dir(root);
     run_cmd(&mut cmd, "Build macOS Phantom.app + DMG")
 }
 
@@ -1177,7 +1186,7 @@ fn build_harmony_unsigned(root: &Path, release: bool) -> Result<()> {
     if release {
         cmd.arg("--release");
     }
-    cmd.current_dir(&root);
+    cmd.current_dir(root);
     run_cmd(&mut cmd, "Build phantom-harmony .so")?;
 
     // ── Step 2: Copy .so to entry/libs/arm64-v8a/ (hvigor native-lib pickup dir) ──
@@ -1433,7 +1442,7 @@ fn main() -> Result<()> {
             } else {
                 target.iter().map(|s| s.as_str()).collect()
             };
-            if !features.is_empty() && !targets.iter().any(|t| *t == "server-arm64") {
+            if !features.is_empty() && !targets.contains(&"server-arm64") {
                 println!("NOTE: --features is currently only honoured by the server-arm64 target");
             }
 
@@ -1483,12 +1492,16 @@ fn main() -> Result<()> {
             // 打包入口：产物名一律 `client-<名称>-<版本>.<ext>`，与 server 的
             // 容器打包路径无关，所以先分流。
             const CLIENT_TARGETS: [&str; 8] = [
-                "clients", "client", "all", "macos", "android", "harmony", "koolshare", "cli",
+                "clients",
+                "client",
+                "all",
+                "macos",
+                "android",
+                "harmony",
+                "koolshare",
+                "cli",
             ];
-            if target
-                .iter()
-                .any(|t| CLIENT_TARGETS.contains(&t.as_str()))
-            {
+            if target.iter().any(|t| CLIENT_TARGETS.contains(&t.as_str())) {
                 return package_clients(&target);
             }
             let _ = target;
@@ -1558,13 +1571,15 @@ fn main() -> Result<()> {
             let root = project_root();
             pack::speedtest(
                 &root,
-                uri.as_deref(),
-                rounds,
-                &origin,
-                check_unblock,
-                socks_port,
-                loopback,
-                vps_host.as_deref(),
+                pack::SpeedtestOptions {
+                    uri: uri.as_deref(),
+                    rounds,
+                    origin: &origin,
+                    check_unblock,
+                    socks_port,
+                    loopback,
+                    vps_host: vps_host.as_deref(),
+                },
             )?;
         }
         Commands::Rules { action, extended } => {

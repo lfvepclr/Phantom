@@ -628,7 +628,10 @@ pub extern "C" fn phantom_macos_get_status() -> i32 {
 /// (it is the same `CString::into_raw` contract as the log buffer).
 #[unsafe(no_mangle)]
 pub extern "C" fn phantom_macos_get_stats_json() -> *mut std::ffi::c_char {
-    let stats = TRAFFIC_STATS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let stats = TRAFFIC_STATS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let json = match stats {
         Some(stats) => stats.snapshot_json(),
         None => crate::stats::TrafficStats::zero_snapshot_json(),

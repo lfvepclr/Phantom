@@ -11,7 +11,7 @@ use ipnet::Ipv4Net;
 use phantom_client::RuleEngine;
 use phantom_core::{ClientRule, RuleAction, RulePattern, RulesConfig};
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use regex::Regex;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
@@ -113,7 +113,10 @@ impl RefEngine {
                 }
             }
         }
-        // Match production: longest prefix first.
+        // Iptrie's insert replaces a previous exact-prefix entry, so the last
+        // config rule wins for duplicate CIDRs. Preserve that before sorting.
+        let latest: HashMap<Ipv4Net, RuleAction> = out.ip_cidr_v4.drain(..).collect();
+        out.ip_cidr_v4 = latest.into_iter().collect();
         out.ip_cidr_v4
             .sort_by_key(|(net, _)| std::cmp::Reverse(net.prefix_len()));
         out
@@ -126,10 +129,10 @@ impl RefEngine {
                 return *action;
             }
             // The reference model has a single root trie under the empty key.
-            if let Some(root) = self.domain_suffix.get("") {
-                if let Some(action) = root.query(&d) {
-                    return action;
-                }
+            if let Some(root) = self.domain_suffix.get("")
+                && let Some(action) = root.query(&d)
+            {
+                return action;
             }
             for (kw, action) in &self.domain_keyword {
                 if d.contains(kw) {
@@ -142,19 +145,17 @@ impl RefEngine {
                 }
             }
         }
-        if let Some(addr) = ip {
-            if let IpAddr::V4(v4) = addr {
-                for (net, action) in &self.ip_cidr_v4 {
-                    if net.contains(&v4) {
-                        return *action;
-                    }
+        if let Some(IpAddr::V4(v4)) = ip {
+            for (net, action) in &self.ip_cidr_v4 {
+                if net.contains(&v4) {
+                    return *action;
                 }
             }
         }
-        if let Some(p) = port {
-            if let Some(action) = self.ports.get(&p) {
-                return *action;
-            }
+        if let Some(p) = port
+            && let Some(action) = self.ports.get(&p)
+        {
+            return *action;
         }
         self.final_action
     }
@@ -241,26 +242,26 @@ const REGEX_TEMPLATES: &[&str] = &[
 ];
 
 fn gen_domain(rng: &mut StdRng, depth: usize) -> String {
-    let name = DOMAIN_NAMES[rng.gen_range(0..DOMAIN_NAMES.len())];
-    let tld = DOMAIN_TLDS[rng.gen_range(0..DOMAIN_TLDS.len())];
+    let name = DOMAIN_NAMES[rng.random_range(0..DOMAIN_NAMES.len())];
+    let tld = DOMAIN_TLDS[rng.random_range(0..DOMAIN_TLDS.len())];
     let mut s = format!("{name}.{tld}");
     for _ in 1..depth {
-        let prefix = DOMAIN_NAMES[rng.gen_range(0..DOMAIN_NAMES.len())];
+        let prefix = DOMAIN_NAMES[rng.random_range(0..DOMAIN_NAMES.len())];
         s = format!("{prefix}.{s}");
     }
     s
 }
 
 fn gen_ruleset(rng: &mut StdRng) -> RulesConfig {
-    let n: usize = rng.gen_range(0..50);
+    let n: usize = rng.random_range(0..50);
     let mut rules = Vec::with_capacity(n);
     for _ in 0..n {
-        let action = match rng.gen_range(0..3) {
+        let action = match rng.random_range(0..3) {
             0 => RuleAction::Direct,
             1 => RuleAction::Proxy,
             _ => RuleAction::Reject,
         };
-        let pattern = match rng.gen_range(0..6) {
+        let pattern = match rng.random_range(0..6) {
             0 => RulePattern::DomainFull {
                 value: gen_domain(rng, 1),
             },
@@ -270,25 +271,25 @@ fn gen_ruleset(rng: &mut StdRng) -> RulesConfig {
             2 => {
                 // Append index to guarantee uniqueness — daachorse rejects
                 // duplicate patterns and the production engine must too.
-                let stem = KEYWORD_STEMS[rng.gen_range(0..KEYWORD_STEMS.len())];
+                let stem = KEYWORD_STEMS[rng.random_range(0..KEYWORD_STEMS.len())];
                 let value = format!("{stem}_{}", rules.len());
                 RulePattern::DomainKeyword { value }
             }
             3 => {
                 // A small whitelist of patterns that always compile.
-                let value = REGEX_TEMPLATES[rng.gen_range(0..REGEX_TEMPLATES.len())].to_string();
+                let value = REGEX_TEMPLATES[rng.random_range(0..REGEX_TEMPLATES.len())].to_string();
                 RulePattern::DomainRegex { value }
             }
             4 => RulePattern::IpCidr {
-                value: IPV4_RANGES[rng.gen_range(0..IPV4_RANGES.len())].to_string(),
+                value: IPV4_RANGES[rng.random_range(0..IPV4_RANGES.len())].to_string(),
             },
             _ => RulePattern::Port {
-                value: [22, 53, 80, 443, 3306, 8080][rng.gen_range(0..6)],
+                value: [22, 53, 80, 443, 3306, 8080][rng.random_range(0..6)],
             },
         };
         rules.push(ClientRule { pattern, action });
     }
-    let final_action = match rng.gen_range(0..3) {
+    let final_action = match rng.random_range(0..3) {
         0 => RuleAction::Direct,
         1 => RuleAction::Proxy,
         _ => RuleAction::Reject,
@@ -303,26 +304,26 @@ fn gen_ruleset(rng: &mut StdRng) -> RulesConfig {
 fn gen_query_domain(rng: &mut StdRng) -> String {
     // Bias: roughly half queries are "well-formed" subdomain chains; the
     // other half are short or odd-shaped so they exercise the no-match path.
-    if rng.gen_bool(0.5) {
-        let depth: usize = rng.gen_range(1..4);
+    if rng.random_bool(0.5) {
+        let depth: usize = rng.random_range(1..4);
         gen_domain(rng, depth)
     } else {
-        let name_idx: usize = rng.gen_range(0..DOMAIN_NAMES.len());
+        let name_idx: usize = rng.random_range(0..DOMAIN_NAMES.len());
         DOMAIN_NAMES[name_idx].to_string()
     }
 }
 
 fn gen_query_ip(rng: &mut StdRng) -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(
-        rng.gen_range(0..=255),
-        rng.gen_range(0..=255),
-        rng.gen_range(0..=255),
-        rng.gen_range(0..=255),
+        rng.random_range(0..=255),
+        rng.random_range(0..=255),
+        rng.random_range(0..=255),
+        rng.random_range(0..=255),
     ))
 }
 
 fn gen_query_port(rng: &mut StdRng) -> u16 {
-    [22, 53, 80, 443, 3306, 8080, 1, 65535][rng.gen_range(0..8)]
+    [22, 53, 80, 443, 3306, 8080, 1, 65535][rng.random_range(0..8)]
 }
 
 // ---------------------------------------------------------------------------

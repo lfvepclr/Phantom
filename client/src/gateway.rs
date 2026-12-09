@@ -288,10 +288,7 @@ impl GatewayConfig {
         let mut cmds = Vec::new();
 
         // Forwarding must be on.
-        cmds.push(GatewayCommand::write(
-            "/proc/sys/net/ipv4/ip_forward",
-            "1",
-        ));
+        cmds.push(GatewayCommand::write("/proc/sys/net/ipv4/ip_forward", "1"));
         // Reverse-path filtering must not drop the tunnel's replies: they
         // arrive on the TUN with a public source address, so a strict check
         // (which would send them out the WAN) rejects them. The kernel uses
@@ -1068,7 +1065,10 @@ mod tests {
     fn write_steps_are_rendered_and_tolerated() {
         let cmd = GatewayCommand::write("/proc/sys/net/ipv4/ip_forward", "1");
         assert_eq!(cmd.display(), "write /proc/sys/net/ipv4/ip_forward=1");
-        assert!(cmd.tolerate_failure, "a read-only procfs must not fail startup");
+        assert!(
+            cmd.tolerate_failure,
+            "a read-only procfs must not fail startup"
+        );
     }
 
     #[test]
@@ -1137,11 +1137,17 @@ mod tests {
         );
         // The catch-all that made every packet visit user space must be gone.
         assert!(
-            lines.iter().all(|l| !l.contains("ip rule add iif br0 lookup 200")),
+            lines
+                .iter()
+                .all(|l| !l.contains("ip rule add iif br0 lookup 200")),
             "kernel-split must not route every LAN packet into the TUN"
         );
         // …and the private-range bypass is unnecessary once selection is by mark.
-        assert!(lines.iter().all(|l| !l.contains("lookup main priority 9040")));
+        assert!(
+            lines
+                .iter()
+                .all(|l| !l.contains("lookup main priority 9040"))
+        );
     }
 
     /// **掩码纪律**：这台固件的 QoS 会往同一个 mark 写自己的位（实测路由器自发流
@@ -1257,17 +1263,22 @@ mod tests {
         );
         // 老版本（一条规则串两个 `-j`）也要删：升级到新形态后不能留残渣。
         assert!(
-            lines.iter().any(|l| l
-                .contains("--match-set phantom_proxy dst -j MARK --set-mark 1 -j CONNMARK --save-mark")),
+            lines.iter().any(|l| l.contains(
+                "--match-set phantom_proxy dst -j MARK --set-mark 1 -j CONNMARK --save-mark"
+            )),
             "teardown must also remove the legacy combined rule: {lines:#?}"
         );
         // 两种 ip rule 形态都要删（掩码是修 bug 的关键，旧形态是升级残留）。
         assert!(
-            lines.iter().any(|l| l == "ip rule del fwmark 0x1/0x1 lookup 200 priority 9050"),
+            lines
+                .iter()
+                .any(|l| l == "ip rule del fwmark 0x1/0x1 lookup 200 priority 9050"),
             "teardown must remove the masked fwmark rule: {lines:#?}"
         );
         assert!(
-            lines.iter().any(|l| l == "ip rule del fwmark 1 lookup 200 priority 9050"),
+            lines
+                .iter()
+                .any(|l| l == "ip rule del fwmark 1 lookup 200 priority 9050"),
             "teardown must also remove the legacy unmasked fwmark rule: {lines:#?}"
         );
     }
@@ -1339,9 +1350,10 @@ mod tests {
     #[test]
     fn kernel_split_creates_and_seeds_the_ipset_in_one_call() {
         let plan = GatewayConfig::default().plan().unwrap();
-        assert!(plan
-            .iter()
-            .any(|c| c.display().contains("ipset create phantom_proxy hash:net family inet")));
+        assert!(plan.iter().any(|c| {
+            c.display()
+                .contains("ipset create phantom_proxy hash:net family inet")
+        }));
 
         let restore = plan
             .iter()
@@ -1355,7 +1367,10 @@ mod tests {
             payload.lines().all(|l| l.contains("timeout 0")),
             "seeded published ranges must not expire"
         );
-        assert!(payload.lines().count() > 10, "built-in CIDRs were not seeded");
+        assert!(
+            payload.lines().count() > 10,
+            "built-in CIDRs were not seeded"
+        );
     }
 
     #[test]
@@ -1368,20 +1383,31 @@ mod tests {
             .collect();
         assert!(teardown.contains(&"ipset destroy phantom_proxy".to_string()));
         // 掩码形态与旧的无掩码形态各删一次：从旧包升级过来时两条都可能挂着。
-        assert!(teardown
-            .iter()
-            .any(|l| l.starts_with("ip rule del fwmark 0x1/0x1 ")));
-        assert!(teardown.iter().any(|l| l.starts_with("ip rule del fwmark 1 ")));
-        assert!(teardown
-            .iter()
-            .any(|l| l.contains("-m set --match-set phantom_proxy dst -j MARK")));
+        assert!(
+            teardown
+                .iter()
+                .any(|l| l.starts_with("ip rule del fwmark 0x1/0x1 "))
+        );
+        assert!(
+            teardown
+                .iter()
+                .any(|l| l.starts_with("ip rule del fwmark 1 "))
+        );
+        assert!(
+            teardown
+                .iter()
+                .any(|l| l.contains("-m set --match-set phantom_proxy dst -j MARK"))
+        );
         // Relay-mode leftovers are cleaned too, so switching modes is safe.
         assert!(teardown.contains(&"ip rule del iif br0 lookup 200 priority 9050".to_string()));
     }
 
     #[test]
     fn mode_parsing_accepts_cli_and_alias_spellings() {
-        assert_eq!(GatewayMode::parse("kernel-split"), Some(GatewayMode::KernelSplit));
+        assert_eq!(
+            GatewayMode::parse("kernel-split"),
+            Some(GatewayMode::KernelSplit)
+        );
         assert_eq!(GatewayMode::parse("KERNEL"), Some(GatewayMode::KernelSplit));
         assert_eq!(GatewayMode::parse("relay"), Some(GatewayMode::TunRelay));
         assert_eq!(GatewayMode::parse("userspace"), Some(GatewayMode::TunRelay));

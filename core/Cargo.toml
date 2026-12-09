@@ -2,15 +2,15 @@
 name = "phantom-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 # Original phantom-core deps
 serde = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
-base64 = "0.22"
+base64 = "0.23"
 tracing = { workspace = true }
-crossbeam-queue = { workspace = true }
 
 # Merged from phantom-crypto
 snow = { workspace = true }
@@ -24,7 +24,7 @@ hkdf = { workspace = true }
 sha2 = { workspace = true }
 x25519-dalek = { workspace = true }
 cfg-if = { workspace = true }
-rand_core = "0.6"
+rand = { workspace = true }
 zeroize = { workspace = true }
 
 # Merged from phantom-protocol
@@ -40,11 +40,8 @@ libc = { workspace = true }
 
 [features]
 default = []
-geoip = ["maxminddb"]
-
-[dependencies.maxminddb]
-version = "0.24"
-optional = true
+# The enum variant lives in core; the MaxMind reader is a client-only dependency.
+geoip = []
 
 # `aes_armv8` / `polyval_armv8` / `chacha20_force_neon` are RustCrypto build
 # cfg flags passed via RUSTFLAGS in .cargo/config.toml (hardware crypto

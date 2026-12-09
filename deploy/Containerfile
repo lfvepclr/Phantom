@@ -24,7 +24,7 @@
 # Network: toolchains and crates come from RsProxy (rsproxy.cn); the crate
 # registry mirror itself lives in .cargo/config.toml, which is copied in below.
 
-ARG RUST_VERSION=1.96
+ARG RUST_VERSION=1.100.1
 ARG ALPINE_VERSION=3.18
 
 # ── builder ──────────────────────────────────────────────────────────────────

@@ -16,7 +16,8 @@
 
 use daachorse::{DoubleArrayAhoCorasick, DoubleArrayAhoCorasickBuilder};
 use ipnet::{Ipv4Net, Ipv6Net};
-use iptrie::{Ipv4Prefix, Ipv6Prefix, LCTrieMap, RTrieMap};
+use iptrie::map::{LCTrieMap, RTrieMap};
+use iptrie::{Ipv4Prefix, Ipv6Prefix};
 use phantom_core::{PhantomError, Result, RuleAction, RulePattern, RulesConfig};
 use regex::RegexSet;
 use std::collections::HashMap;
@@ -59,7 +60,10 @@ impl RuleEngine {
         let mut ip_cidr_v4_pairs: Vec<(Ipv4Prefix, RuleAction)> = Vec::new();
         let mut ip_cidr_v6_pairs: Vec<(Ipv6Prefix, RuleAction)> = Vec::new();
         let mut ports = HashMap::new();
-        let geoip_rules = HashMap::new();
+        #[cfg(feature = "geoip")]
+        let mut geoip_rules = HashMap::new();
+        #[cfg(not(feature = "geoip"))]
+        let geoip_rules: HashMap<String, RuleAction> = HashMap::new();
 
         for rule in &cfg.rules {
             match &rule.pattern {
@@ -285,24 +289,22 @@ impl RuleEngine {
         }
 
         // 3. Port rules.
-        if let Some(p) = port {
-            if let Some(action) = self.ports.get(&p) {
-                return Some(*action);
-            }
+        if let Some(p) = port
+            && let Some(action) = self.ports.get(&p)
+        {
+            return Some(*action);
         }
 
         // 4. GEOIP (optional, requires feature).
         #[cfg(feature = "geoip")]
-        if let (Some(addr), Some(reader)) = (ip, &self.geoip) {
-            if !self.geoip_rules.is_empty() {
-                if let Ok(country) = reader.lookup::<maxminddb::geoip2::Country>(addr) {
-                    if let Some(iso) = country.country.and_then(|c| c.iso_code) {
-                        if let Some(action) = self.geoip_rules.get(&iso.to_uppercase()) {
-                            return Some(*action);
-                        }
-                    }
-                }
-            }
+        if let (Some(addr), Some(reader)) = (ip, &self.geoip)
+            && !self.geoip_rules.is_empty()
+            && let Ok(result) = reader.lookup(addr)
+            && let Ok(Some(country)) = result.decode::<maxminddb::geoip2::Country>()
+            && let Some(iso) = country.country.iso_code
+            && let Some(action) = self.geoip_rules.get(&iso.to_uppercase())
+        {
+            return Some(*action);
         }
 
         // 4b. GEOIP rules present but no GeoIP DB loaded — skip.

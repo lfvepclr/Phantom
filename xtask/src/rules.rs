@@ -124,10 +124,10 @@ fn parse_goog_json(body: &str) -> Vec<String> {
         let Some(close) = after.find('"') else { break };
         let candidate = &after[..close];
         rest = &after[close + 1..];
-        if let Ok(net) = candidate.parse::<ipnet::IpNet>() {
-            if net.addr().is_ipv4() {
-                out.push(net.to_string());
-            }
+        if let Ok(net) = candidate.parse::<ipnet::IpNet>()
+            && net.addr().is_ipv4()
+        {
+            out.push(net.to_string());
         }
     }
     out.sort();
@@ -455,9 +455,10 @@ pub fn verify(root: &Path) -> Result<()> {
                 ));
             }
         }
-        if !parsed.iter().any(|n| {
-            n.addr().is_ipv4() && n.to_string().starts_with("91.108.")
-        }) {
+        if !parsed
+            .iter()
+            .any(|n| n.addr().is_ipv4() && n.to_string().starts_with("91.108."))
+        {
             problems.push("telegram ranges missing from proxy_cidrs.txt".to_string());
         }
     }

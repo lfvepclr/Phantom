@@ -163,11 +163,11 @@ pub fn build_phantom_uri(
         cipher_to_str(cipher),
         protocol_to_str(protocol),
     ));
-    if let Some(n) = name {
-        if !n.is_empty() {
-            uri.push('#');
-            uri.push_str(n);
-        }
+    if let Some(n) = name
+        && !n.is_empty()
+    {
+        uri.push('#');
+        uri.push_str(n);
     }
     uri
 }

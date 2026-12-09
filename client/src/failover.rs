@@ -520,7 +520,11 @@ mod tests {
         let a = entry("a", 1);
 
         mgr.record_probe(0, &a, false, 2);
-        assert_eq!(fired.load(Ordering::SeqCst), 0, "one failure is not an outage");
+        assert_eq!(
+            fired.load(Ordering::SeqCst),
+            0,
+            "one failure is not an outage"
+        );
         mgr.record_probe(0, &a, false, 2);
         assert_eq!(fired.load(Ordering::SeqCst), 1, "threshold reached");
         mgr.record_probe(0, &a, false, 2);

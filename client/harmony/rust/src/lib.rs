@@ -272,10 +272,10 @@ fn start_server_inner(
         .await;
         // If the status is still RUNNING at exit, the listener died on its
         // own (a stop request flips it to IDLE before signalling).
-        if SERVER_STATUS.swap(0, Ordering::SeqCst) == 2 {
-            if let Err(e) = result {
-                set_server_error(format!("server exited unexpectedly: {e:#}"));
-            }
+        if SERVER_STATUS.swap(0, Ordering::SeqCst) == 2
+            && let Err(e) = result
+        {
+            set_server_error(format!("server exited unexpectedly: {e:#}"));
         }
     });
     handle.shutdown = Some(tx);

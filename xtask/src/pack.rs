@@ -562,17 +562,19 @@ pub fn deploy(
     Ok(uri)
 }
 
+/// `scripts/speedtest.sh` wrapper options.
+pub struct SpeedtestOptions<'a> {
+    pub uri: Option<&'a str>,
+    pub rounds: u32,
+    pub origin: &'a str,
+    pub check_unblock: bool,
+    pub socks_port: u16,
+    pub loopback: bool,
+    pub vps_host: Option<&'a str>,
+}
+
 /// `scripts/speedtest.sh` wrapper.
-pub fn speedtest(
-    root: &Path,
-    uri: Option<&str>,
-    rounds: u32,
-    origin: &str,
-    check_unblock: bool,
-    socks_port: u16,
-    loopback: bool,
-    vps_host: Option<&str>,
-) -> Result<()> {
+pub fn speedtest(root: &Path, options: SpeedtestOptions<'_>) -> Result<()> {
     let script = root.join("scripts/speedtest.sh");
     if !script.exists() {
         bail!("{} not found", script.display());
@@ -580,13 +582,13 @@ pub fn speedtest(
     let mut cmd = Command::new("bash");
     cmd.arg(&script)
         .arg("--rounds")
-        .arg(rounds.to_string())
+        .arg(options.rounds.to_string())
         .arg("--origin")
-        .arg(origin)
+        .arg(options.origin)
         .arg("--socks-port")
-        .arg(socks_port.to_string())
+        .arg(options.socks_port.to_string())
         .current_dir(root);
-    match uri {
+    match options.uri {
         Some(u) => {
             cmd.arg("--uri").arg(u);
         }
@@ -594,13 +596,13 @@ pub fn speedtest(
             cmd.arg("--loopback");
         }
     }
-    if check_unblock {
+    if options.check_unblock {
         cmd.arg("--check-unblock");
     }
-    if loopback {
+    if options.loopback {
         cmd.arg("--loopback");
     }
-    if let Some(host) = vps_host {
+    if let Some(host) = options.vps_host {
         cmd.arg("--vps-host").arg(host);
     }
     run(&mut cmd, "Speed test")

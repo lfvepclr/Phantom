@@ -61,12 +61,24 @@ pub async fn handle_inbound(
     }
     if byte[0] == 0x05 {
         socks5::handle_socks5_connection(
-            stream, config, failover, quic_pool, tcp_pool, local_secret, stats,
+            stream,
+            config,
+            failover,
+            quic_pool,
+            tcp_pool,
+            local_secret,
+            stats,
         )
         .await
     } else {
         handle_http_connection(
-            stream, config, failover, quic_pool, tcp_pool, local_secret, stats,
+            stream,
+            config,
+            failover,
+            quic_pool,
+            tcp_pool,
+            local_secret,
+            stats,
         )
         .await
     }
@@ -159,7 +171,11 @@ async fn handle_http_connection(
     // `whitelist::route_log_line`).
     tracing::info!(
         "{}",
-        crate::whitelist::route_log_line(&request.target, decision.action, decision.reason.as_str())
+        crate::whitelist::route_log_line(
+            &request.target,
+            decision.action,
+            decision.reason.as_str()
+        )
     );
     if decision.is_direct() {
         stats.record_route_direct();
@@ -265,6 +281,10 @@ async fn finish_http_direct(
 
 /// Inject the rewritten head and any preloaded bytes, then hand the stream
 /// to the shared byte relay (which also handles migration cutover).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one-shot handoff of already-split stream and frame ownership"
+)]
 async fn finish_http_tunnel<M, N>(
     mut stream: TcpStream,
     frame_reader: FrameReader<M>,
@@ -322,7 +342,7 @@ fn check_proxy_authorization(head: &[u8], auth: Option<&ProxyAuthConfig>) -> boo
         if !name.trim().eq_ignore_ascii_case("proxy-authorization") {
             continue;
         }
-        let mut parts = value.trim().split_whitespace();
+        let mut parts = value.split_whitespace();
         let (Some(scheme), Some(token)) = (parts.next(), parts.next()) else {
             return false;
         };

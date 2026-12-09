@@ -69,15 +69,13 @@ static PROTECT_BRIDGE: Mutex<Option<(JavaVM, GlobalRef)>> = Mutex::new(None);
 /// The tunnel owns the only copy that matters (it is created on `start`), so
 /// the UI polls a clone instead of keeping its own bookkeeping. `None` until
 /// the first successful start.
-static TRAFFIC_STATS: Mutex<Option<std::sync::Arc<crate::stats::TrafficStats>>> =
-    Mutex::new(None);
+static TRAFFIC_STATS: Mutex<Option<std::sync::Arc<crate::stats::TrafficStats>>> = Mutex::new(None);
 
 /// Long-lived datapath objects the UI process may need to poke when the phone
 /// switches networks. They are created inside the tunnel task, so the only way
 /// to reach them later is to publish them here.
 static SHARED_DNS: Mutex<Option<std::sync::Arc<crate::dns::DnsProxy>>> = Mutex::new(None);
-static SHARED_QUIC: Mutex<Option<std::sync::Arc<crate::quic_pool::QuicPool>>> =
-    Mutex::new(None);
+static SHARED_QUIC: Mutex<Option<std::sync::Arc<crate::quic_pool::QuicPool>>> = Mutex::new(None);
 static SHARED_TCP_POOL: Mutex<Option<std::sync::Arc<crate::tcp_pool::TcpSessionPool>>> =
     Mutex::new(None);
 static SHARED_FAILOVER: Mutex<Option<std::sync::Arc<crate::failover::FailoverManager>>> =
@@ -150,11 +148,7 @@ pub fn android_set_log_path(path: Option<&str>) -> i32 {
 pub fn android_clear_logs() -> i32 {
     LOG_BUFFER.lock().unwrap_or_else(|e| e.into_inner()).clear();
     *LOG_CURSOR.lock().unwrap_or_else(|e| e.into_inner()) = 0;
-    if let Some(file) = LOG_FILE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_mut()
-    {
+    if let Some(file) = LOG_FILE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         let _ = file.set_len(0);
     }
     LOG_FILE_BYTES.store(0, Ordering::Relaxed);
@@ -177,10 +171,7 @@ fn append_log_file(line: &str) {
     if LOG_FILE_BYTES.load(Ordering::Relaxed) + pending > LOG_FILE_MAX_BYTES {
         // Rotate in place: keep the most recent lines (the ring buffer is a
         // superset of what the UI can show) instead of dropping the file.
-        let tail = LOG_BUFFER
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let tail = LOG_BUFFER.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if file.set_len(0).is_err() {
             return;
         }
@@ -387,7 +378,10 @@ pub fn android_get_logs(since_cursor: u64) -> (Vec<String>, u64) {
 ///
 /// All zeroes when no tunnel has been started yet.
 pub fn android_get_stats_json() -> String {
-    let stats = TRAFFIC_STATS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let stats = TRAFFIC_STATS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     // The JSON shape lives in `TrafficStats` so every platform bridge (JNI,
     // NAPI, macOS C FFI) reports the same keys in the same order.
     match stats {

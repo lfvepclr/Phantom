@@ -442,11 +442,12 @@ struct TomlSnapshot<'a> {
 /// with the URI quick-link at the top so the operator can copy it for
 /// clients without digging through the rest of the file.
 fn write_server_toml(path: &Path, key_path: &Path, snap: TomlSnapshot<'_>) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create directory {}", parent.display()))?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.exists()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create directory {}", parent.display()))?;
     }
 
     let bind_ip = snap.bind.ip().to_string();
@@ -469,11 +470,11 @@ fn write_server_toml(path: &Path, key_path: &Path, snap: TomlSnapshot<'_>) -> Re
         "# Edit bind / cipher / protocol below and restart the server to apply changes.\n",
     );
     body.push_str("# Delete this file to reset to zero-config behaviour on the next start.\n");
-    body.push_str("\n");
+    body.push('\n');
     body.push_str(&format!("bind = \"{bind_ip}:{port}\"\n"));
     body.push_str(&format!("cipher = \"{cipher}\"\n"));
     body.push_str(&format!("protocol = \"{protocol}\"\n"));
-    body.push_str("\n");
+    body.push('\n');
     body.push_str("# --- Client whitelist ----------------------------------------------------\n");
     body.push_str("# Add base64 X25519 public keys below. Empty list = OPEN mode (any client\n");
     body.push_str(
@@ -562,10 +563,10 @@ pub fn print_qr_code(uri: &str) {
 }
 
 fn resolve_public_host(override_host: Option<&str>) -> String {
-    if let Some(h) = override_host {
-        if !h.is_empty() {
-            return h.to_string();
-        }
+    if let Some(h) = override_host
+        && !h.is_empty()
+    {
+        return h.to_string();
     }
     match detect_outbound_ip() {
         Some(ip) => ip.to_string(),

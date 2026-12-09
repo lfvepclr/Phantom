@@ -176,7 +176,7 @@ bash deploy/router/install.sh <路由器IP> "phantom://KEY@vpn.example.com:443"
 ### 1. 环境准备
 
 **系统要求**:
-- Rust ≥ 1.85（Rust 2024 edition；当前用 **stable 1.99** 验证，见下）
+- Rust ≥ 1.100（Rust 2024 edition；仓库由 `rust-toolchain.toml` 固定为 **1.100.1**）
 - Linux / macOS（服务端推荐 Linux）
 - 端口开放：默认 443/TCP（auto 模式被占时自动 +1 探测，最多 10 次）
 
@@ -185,7 +185,8 @@ bash deploy/router/install.sh <路由器IP> "phantom://KEY@vpn.example.com:443"
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source $HOME/.cargo/env
-rustup update stable          # 仓库不锁定工具链；当前在 stable 1.99 上验证
+rustup toolchain install 1.100.1 --component rustfmt --component clippy
+# 仓库已提交 rust-toolchain.toml 与 Cargo.lock，进入目录即自动使用该版本
 ```
 
 **从源码构建**:
@@ -222,7 +223,7 @@ cargo xtask deploy server \
 # 结束时打印 phantom:// URI
 ```
 
-默认在 `deploy/Containerfile`（`rust:1.96-alpine3.18`）里构建，宿主机不装交叉 target；
+默认在 `deploy/Containerfile`（`rust:1.100.1-alpine3.18`）里构建，宿主机不装交叉 target；
 没有容器引擎时加 `--no-container` 走宿主机 `rust-lld` 交叉。Alpine/OpenRC 的安装细节、
 无 Google 直连环境下的验证目标表，见 [deploy/README.md](deploy/README.md)。
 

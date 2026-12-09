@@ -69,18 +69,17 @@ impl TransportListener for QuicListener {
             self.endpoint
                 .accept()
                 .await
-                .ok_or(PhantomError::Io(std::io::Error::new(
-                    std::io::ErrorKind::Other,
+                .ok_or(PhantomError::Io(std::io::Error::other(
                     "No incoming connection",
                 )))?;
         let conn = incoming
             .await
-            .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+            .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
         let remote = conn.remote_address();
         let (send, recv) = conn
             .accept_bi()
             .await
-            .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+            .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
         Ok((QuicStream::new(send, recv), remote))
     }
 
@@ -539,9 +538,9 @@ mod tests {
         let endpoint = create_client_endpoint(&auth, quic)?;
         let conn = endpoint
             .connect(server_addr, "phantom")
-            .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?
+            .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?
             .await
-            .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+            .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
         Ok(conn)
     }
 

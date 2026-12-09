@@ -80,7 +80,7 @@ async fn verify_over_quic(
     let (send, recv) = conn
         .open_bi()
         .await
-        .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+        .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
     let stream = phantom_core::transport::quic::QuicStream::new(send, recv);
     let (read_half, write_half) = tokio::io::split(stream);
     let frame_reader = FrameReader::new(PlainMessageReader::new(read_half));

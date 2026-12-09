@@ -115,10 +115,10 @@ impl ProxyWhitelist {
             if self.extra.contains(rest) {
                 return true;
             }
-            if let Some(set) = &self.domains {
-                if set.contains(rest.as_bytes()) {
-                    return true;
-                }
+            if let Some(set) = &self.domains
+                && set.contains(rest.as_bytes())
+            {
+                return true;
             }
             match rest.find('.') {
                 Some(idx) => rest = &rest[idx + 1..],
@@ -161,10 +161,10 @@ pub fn load_user_domains() -> Vec<String> {
 }
 
 fn user_domains_path() -> Option<std::path::PathBuf> {
-    if let Ok(explicit) = std::env::var("PHANTOM_PROXY_DOMAINS") {
-        if !explicit.is_empty() {
-            return Some(std::path::PathBuf::from(explicit));
-        }
+    if let Ok(explicit) = std::env::var("PHANTOM_PROXY_DOMAINS")
+        && !explicit.is_empty()
+    {
+        return Some(std::path::PathBuf::from(explicit));
     }
     let home = std::env::var("HOME").ok()?;
     Some(
@@ -230,7 +230,11 @@ pub fn dns_route_log_line(
 ) -> String {
     format!(
         "{} {}",
-        route_log_line(format_args!("{}:53", domain), action, format_args!("dns {}", route)),
+        route_log_line(
+            format_args!("{}:53", domain),
+            action,
+            format_args!("dns {}", route)
+        ),
         answers
     )
 }
@@ -287,31 +291,31 @@ pub fn decide(
         ProxyMode::Smart | ProxyMode::Auto => {}
     }
 
-    if let Some(engine) = engine {
-        if let Some(action) = engine.query_rule(domain, ip, Some(port)) {
-            return RouteDecision {
-                action,
-                reason: RouteReason::User,
-            };
-        }
+    if let Some(engine) = engine
+        && let Some(action) = engine.query_rule(domain, ip, Some(port))
+    {
+        return RouteDecision {
+            action,
+            reason: RouteReason::User,
+        };
     }
 
     if let Some(wl) = whitelist {
-        if let Some(d) = domain {
-            if wl.is_proxied_domain(d) {
-                return RouteDecision {
-                    action: RuleAction::Proxy,
-                    reason: RouteReason::Whitelist,
-                };
-            }
+        if let Some(d) = domain
+            && wl.is_proxied_domain(d)
+        {
+            return RouteDecision {
+                action: RuleAction::Proxy,
+                reason: RouteReason::Whitelist,
+            };
         }
-        if let Some(addr) = ip {
-            if wl.is_proxied_ip(addr) {
-                return RouteDecision {
-                    action: RuleAction::Proxy,
-                    reason: RouteReason::Whitelist,
-                };
-            }
+        if let Some(addr) = ip
+            && wl.is_proxied_ip(addr)
+        {
+            return RouteDecision {
+                action: RuleAction::Proxy,
+                reason: RouteReason::Whitelist,
+            };
         }
     }
 
@@ -533,10 +537,10 @@ fn with_user_rules(rules: &RulesConfig) -> RulesConfig {
 static ROUTER: std::sync::RwLock<Option<Arc<Router>>> = std::sync::RwLock::new(None);
 
 pub fn shared(cfg: &ClientConfig) -> Arc<Router> {
-    if let Ok(guard) = ROUTER.read() {
-        if let Some(router) = guard.as_ref() {
-            return Arc::clone(router);
-        }
+    if let Ok(guard) = ROUTER.read()
+        && let Some(router) = guard.as_ref()
+    {
+        return Arc::clone(router);
     }
     let router = Arc::new(Router::new(cfg, &extra_domains()));
     if let Ok(mut guard) = ROUTER.write() {

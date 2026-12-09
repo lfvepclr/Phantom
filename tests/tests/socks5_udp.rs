@@ -33,16 +33,11 @@ async fn start_tcp_server(cipher: CipherPreference) -> (SocketAddr, KeyPair, Psk
     let secret = server_key.secret;
     let psk_clone = psk.clone();
     tokio::spawn(async move {
-        loop {
-            match listener.accept().await {
-                Ok((stream, _)) => {
-                    let psk = psk_clone.clone();
-                    tokio::spawn(async move {
-                        handle_connection(stream, secret, psk, &[], cipher, None).await;
-                    });
-                }
-                Err(_) => break,
-            }
+        while let Ok((stream, _)) = listener.accept().await {
+            let psk = psk_clone.clone();
+            tokio::spawn(async move {
+                handle_connection(stream, secret, psk, &[], cipher, None).await;
+            });
         }
     });
     (addr, server_key, psk)

@@ -133,3 +133,9 @@ impl TestFixtureBuilder {
         }
     }
 }
+
+impl Default for TestFixtureBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}

@@ -3,20 +3,15 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use std::fs;
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum CipherPreference {
+    #[default]
     Auto,
     Aes256Gcm,
     Aes128Gcm,
     Ascon128,
     ChaCha20Poly1305,
-}
-
-impl Default for CipherPreference {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 
 impl CipherPreference {
@@ -32,26 +27,18 @@ impl CipherPreference {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum CongestionAlgorithm {
     Cubic,
+    #[default]
     Bbr,
     NewReno,
 }
 
-impl Default for CongestionAlgorithm {
-    fn default() -> Self {
-        // BBR performs strictly better on lossy/high-RTT paths (it does not
-        // collapse on packet loss the way Cubic does) and is no worse on
-        // clean links, so it is the default; Cubic/NewReno stay selectable.
-        Self::Bbr
-    }
-}
-
 // === Client Config ===
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ClientConfig {
     #[serde(default)]
     pub servers: Vec<ServerEntry>,
@@ -278,18 +265,6 @@ impl Default for RulesConfig {
     }
 }
 
-impl Default for ClientConfig {
-    fn default() -> Self {
-        Self {
-            servers: Vec::new(),
-            client: ClientSettings::default(),
-            failover: FailoverConfig::default(),
-            rules: RulesConfig::default(),
-            hello: HelloConfig::default(),
-        }
-    }
-}
-
 fn default_rules_final_action() -> RuleAction {
     // Direct by default: Phantom is a bypass tool, not a full-tunnel. Only
     // whitelisted (censored) destinations take the tunnel unless the operator
@@ -481,21 +456,12 @@ impl Default for QuicConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct TlsConfig {
     #[serde(default)]
     pub cert: Option<String>,
     #[serde(default)]
     pub key: Option<String>,
-}
-
-impl Default for TlsConfig {
-    fn default() -> Self {
-        Self {
-            cert: None,
-            key: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -542,7 +508,10 @@ impl ServerConfig {
                     e
                 )));
             }
-            tracing::debug!("{}: no file locking here ({e}); reading anyway", self.private_key);
+            tracing::debug!(
+                "{}: no file locking here ({e}); reading anyway",
+                self.private_key
+            );
         }
         let mut content = String::new();
         std::io::Read::read_to_string(&mut file, &mut content)

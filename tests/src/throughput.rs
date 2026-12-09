@@ -232,7 +232,7 @@ fn generate_test_data(size: usize) -> Vec<u8> {
 }
 
 pub fn generate_random_data(size: usize) -> Vec<u8> {
-    use rand::Rng;
-    let mut rng = rand::thread_rng();
-    (0..size).map(|_| rng.r#gen::<u8>()).collect()
+    use rand::RngExt;
+    let mut rng = rand::rng();
+    (0..size).map(|_| rng.random::<u8>()).collect()
 }

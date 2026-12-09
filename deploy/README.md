@@ -30,7 +30,7 @@ cargo xtask speedtest --loopback        # 客户端软件上限（本机 server+
 
 | 阶段 | 基础镜像 | 作用 |
 |------|----------|------|
-| `builder` | `rust:1.96-alpine3.18` | 交叉编译（`rust-lld` + self-contained musl CRT，不跑 QEMU 编译）；工具链与 crate 走 RsProxy |
+| `builder` | `rust:1.100.1-alpine3.18` | 交叉编译（`rust-lld` + self-contained musl CRT，不跑 QEMU 编译）；工具链与 crate 走 RsProxy |
 | `artifact` | `scratch` | 导出裸静态二进制，供 `-o type=local,dest=...` 提取 |
 | `test-origin` | `scratch` | `tests/e2e/minihttpd.rs` 编出的离线 origin（只用于验证，不进部署包） |
 | `verify` | `alpine:3.18` | 在**生产同版本**的 Alpine 上跑一次 `--version`/`server --help` |

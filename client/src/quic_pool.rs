@@ -54,7 +54,7 @@ impl QuicPool {
             .await?;
         conn.open_bi()
             .await
-            .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))
+            .map_err(|e| PhantomError::Io(std::io::Error::other(e)))
     }
 
     async fn connection(
@@ -126,7 +126,7 @@ pub async fn connect_once(
     // is pinned in `auth`), but quinn's API still requires one.
     let connecting = endpoint
         .connect(addr, "phantom")
-        .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+        .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
 
     tokio::time::timeout(connect_timeout, connecting)
         .await

@@ -238,8 +238,7 @@ impl IpsetPublisher {
         }
         let out = child.wait_with_output().await?;
         if out.status.success() {
-            self.pushed
-                .fetch_add(batch.len() as u64, Ordering::Relaxed);
+            self.pushed.fetch_add(batch.len() as u64, Ordering::Relaxed);
             Ok(())
         } else {
             Err(std::io::Error::other(
@@ -253,7 +252,10 @@ impl IpsetPublisher {
 fn restore_payload(name: &str, batch: &[Ipv4Addr], ttl_secs: u32) -> String {
     let mut out = String::with_capacity(batch.len() * 40);
     for ip in batch {
-        out.push_str(&format!("add {} {} timeout {} -exist\n", name, ip, ttl_secs));
+        out.push_str(&format!(
+            "add {} {} timeout {} -exist\n",
+            name, ip, ttl_secs
+        ));
     }
     out
 }
@@ -290,7 +292,10 @@ mod tests {
 
         publisher.add_ips(&[ip]);
         let state = publisher.state.lock().unwrap();
-        assert!(state.pending.is_empty(), "a live entry must not be re-queued");
+        assert!(
+            state.pending.is_empty(),
+            "a live entry must not be re-queued"
+        );
     }
 
     #[test]

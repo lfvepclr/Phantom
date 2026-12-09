@@ -244,12 +244,7 @@ impl TcpSessionPool {
         });
     }
 
-    async fn refill(
-        &self,
-        server: ServerEntry,
-        local_secret: [u8; 32],
-        cipher: CipherPreference,
-    ) {
+    async fn refill(&self, server: ServerEntry, local_secret: [u8; 32], cipher: CipherPreference) {
         let key = pool_key(&server, cipher);
         let now = Instant::now();
         let epoch = crate::tun::network_epoch();
@@ -294,12 +289,9 @@ impl TcpSessionPool {
         cipher: CipherPreference,
     ) -> Result<PooledSession> {
         let epoch = crate::tun::network_epoch();
-        let addr: SocketAddr = server
-            .address
-            .parse()
-            .map_err(|e| phantom_core::PhantomError::Config(format!(
-                "Invalid server address: {e}"
-            )))?;
+        let addr: SocketAddr = server.address.parse().map_err(|e| {
+            phantom_core::PhantomError::Config(format!("Invalid server address: {e}"))
+        })?;
         let transport = TcpTransport::new(REFILL_CONNECT_TIMEOUT);
         let stream = transport.connect(&addr).await?;
         let remote_public = decode_public_key(&server.public_key)?;
@@ -332,9 +324,9 @@ impl TcpSessionPool {
 /// not pay a fresh handshake. Everything older — and every *second* warm
 /// candidate — is closed.
 fn prune(state: &mut State, now: Instant, epoch: u64) {
-    state.idle.retain(|s| {
-        s.epoch == epoch && now.duration_since(s.born_at) < WARM_IDLE_AGE
-    });
+    state
+        .idle
+        .retain(|s| s.epoch == epoch && now.duration_since(s.born_at) < WARM_IDLE_AGE);
     // Hot sessions stay where they are; of the warm ones keep only the newest.
     let mut warm_seen = false;
     state.idle.retain(|s| {
@@ -387,7 +379,9 @@ mod tests {
         pool.clear().await;
         let state = pool.state.lock().await;
         assert!(
-            state.quiet_until.is_some_and(|until| until > Instant::now()),
+            state
+                .quiet_until
+                .is_some_and(|until| until > Instant::now()),
             "clear() must hold refills back for the settle period"
         );
     }

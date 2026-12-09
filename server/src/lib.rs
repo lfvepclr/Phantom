@@ -97,7 +97,7 @@ pub async fn run(config_path: &str) -> Result<()> {
     // can also scan-and-share from the terminal.
     // `load_key_pair` returns raw 32 bytes; `build_phantom_uri` needs a base64
     // string, so encode locally rather than re-loading the keypair struct.
-    let public_key_b64 = phantom_core::B64.encode(&public_key);
+    let public_key_b64 = phantom_core::B64.encode(public_key);
     let uri = phantom_core::build_phantom_uri(
         &public_key_b64,
         &config.bind,
@@ -162,26 +162,30 @@ where
     match opts.protocol {
         TransportProtocol::Tcp => {
             run_tcp(
-                opts.bind,
-                opts.secret_key,
-                opts.psk,
-                opts.allowed_clients,
-                opts.cipher,
-                opts.io_uring,
-                opts.verification_url,
+                TcpRunOptions {
+                    addr: opts.bind,
+                    secret_key: opts.secret_key,
+                    psk: opts.psk,
+                    allowed_clients: opts.allowed_clients,
+                    cipher_preference: opts.cipher,
+                    io_uring: opts.io_uring,
+                    verification_url: opts.verification_url,
+                },
                 shutdown,
             )
             .await
         }
         TransportProtocol::Quic => {
             run_quic(
-                opts.bind,
-                opts.secret_key,
-                opts.psk,
-                opts.allowed_clients,
-                opts.cipher,
-                opts.quic_config,
-                opts.verification_url,
+                QuicRunOptions {
+                    addr: opts.bind,
+                    secret_key: opts.secret_key,
+                    psk: opts.psk,
+                    allowed_clients: opts.allowed_clients,
+                    cipher_preference: opts.cipher,
+                    quic_config: opts.quic_config,
+                    verification_url: opts.verification_url,
+                },
                 shutdown,
             )
             .await
@@ -265,19 +269,30 @@ pub async fn run_from_uri(uri: &str, key_path: &str) -> Result<()> {
     run_with_options(opts).await
 }
 
-async fn run_tcp<S>(
+struct TcpRunOptions {
     addr: std::net::SocketAddr,
     secret_key: [u8; 32],
     psk: phantom_core::Psk,
     allowed_clients: Vec<[u8; 32]>,
     cipher_preference: phantom_core::CipherPreference,
-    _io_uring: bool,
+    io_uring: bool,
     verification_url: Option<String>,
-    shutdown: S,
-) -> Result<()>
+}
+
+async fn run_tcp<S>(opts: TcpRunOptions, shutdown: S) -> Result<()>
 where
     S: std::future::Future<Output = ()> + Send,
 {
+    let TcpRunOptions {
+        addr,
+        secret_key,
+        psk,
+        allowed_clients,
+        cipher_preference,
+        io_uring: _io_uring,
+        verification_url,
+    } = opts;
+
     // tokio-uring does not compile on musl (missing libc::statx), so the
     // io_uring runtime only exists on gnu targets; on musl the flag is
     // silently ignored here but flagged at compile time in lib.rs.
@@ -341,7 +356,7 @@ where
     Ok(())
 }
 
-async fn run_quic<S>(
+struct QuicRunOptions {
     addr: std::net::SocketAddr,
     secret_key: [u8; 32],
     psk: phantom_core::Psk,
@@ -349,11 +364,21 @@ async fn run_quic<S>(
     cipher_preference: phantom_core::CipherPreference,
     quic_config: phantom_core::QuicConfig,
     verification_url: Option<String>,
-    shutdown: S,
-) -> Result<()>
+}
+
+async fn run_quic<S>(opts: QuicRunOptions, shutdown: S) -> Result<()>
 where
     S: std::future::Future<Output = ()> + Send,
 {
+    let QuicRunOptions {
+        addr,
+        secret_key,
+        psk,
+        allowed_clients,
+        cipher_preference,
+        quic_config,
+        verification_url,
+    } = opts;
     // Noise-authenticated endpoint: the PSK and the server static key are
     // bound during the QUIC handshake itself, so a peer without them never
     // completes a connection. ASCON + QUIC fails right here with a clear

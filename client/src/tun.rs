@@ -15,7 +15,9 @@ use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
+#[cfg(not(any(target_os = "android", target_env = "ohos")))]
+use tokio::io::AsyncWrite;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, Notify};
 
@@ -267,7 +269,10 @@ impl DirectFailureCache {
     }
 
     fn clear(&self) {
-        self.entries.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     #[cfg(test)]
@@ -374,7 +379,7 @@ impl TunDevice {
             .up();
 
         let dev = tun::create_as_async(&config)
-            .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+            .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
         Ok(Self { inner: dev })
     }
 }
@@ -398,7 +403,11 @@ impl TunDevice {
         // SAFETY: `fd` is validated above as an open file descriptor and
         // ownership is transferred from the caller (Kotlin/ArkTS) into Rust.
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-        let async_fd = AsyncFd::new(FdWrapper(owned)).map_err(PhantomError::Io)?;
+        // SAFETY: FdWrapper owns the validated fd for the full AsyncFd lifetime
+        // and does not expose a way to replace or close it separately.
+        let async_fd = unsafe { AsyncFd::register(FdWrapper(owned)) }.map_err(|e| {
+            PhantomError::Io(std::io::Error::other(format!("register TUN fd: {e}")))
+        })?;
         Ok(Self { inner: async_fd })
     }
 }
@@ -824,6 +833,16 @@ impl FlowTable {
     pub async fn len(&self) -> usize {
         self.flows.lock().await.len()
     }
+
+    pub async fn is_empty(&self) -> bool {
+        self.flows.lock().await.is_empty()
+    }
+}
+
+impl Default for FlowTable {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Clone for FlowTable {
@@ -865,7 +884,10 @@ impl UdpFlowTable {
     /// created: the idle timeout and a fresh `send_to` can interleave.
     async fn remove_if(&self, key: &FlowKey, expected: &Arc<tokio::net::UdpSocket>) {
         let mut map = self.flows.lock().await;
-        if map.get(key).is_some_and(|current| Arc::ptr_eq(current, expected)) {
+        if map
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(current, expected))
+        {
             map.remove(key);
         }
     }
@@ -914,7 +936,10 @@ impl UdpProxyFlowTable {
     /// Removes `key`, but only while it still maps to `expected`.
     async fn remove_if(&self, key: &FlowKey, expected: &Arc<UdpProxyFlow>) {
         let mut map = self.flows.lock().await;
-        if map.get(key).is_some_and(|current| Arc::ptr_eq(current, expected)) {
+        if map
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(current, expected))
+        {
             map.remove(key);
         }
     }
@@ -970,11 +995,11 @@ async fn apply_reload(
             // "proxy everything" when the new rule set is malformed.
             Err(e) => tracing::warn!("Config reload: rule parse failed, keeping old rules: {}", e),
         }
-        if let Some(server) = cfg.servers.first() {
-            if state.server.as_ref() != Some(server) {
-                tracing::info!("Config reloaded: UDP proxy server -> '{}'", server.name);
-                state.server = Some(server.clone());
-            }
+        if let Some(server) = cfg.servers.first()
+            && state.server.as_ref() != Some(server)
+        {
+            tracing::info!("Config reloaded: UDP proxy server -> '{}'", server.name);
+            state.server = Some(server.clone());
         }
     }
 
@@ -1046,10 +1071,10 @@ async fn deliver_dns_response(
         // 到客户端了，于是首个 SYN 可能赶在 ipset 生效之前发出去 —— 那一串包走
         // 直连（被墙的目标就在这里被 RST），应用重试才进隧道，表现就是
         // 「第一次打开某个站点要顿一下」。publish_now 会等到 ipset 真正跑完。
-        if route == DnsRoute::Tunnel {
-            if let Some(ipset) = &ipset {
-                ipset.publish_now(&ips).await;
-            }
+        if route == DnsRoute::Tunnel
+            && let Some(ipset) = &ipset
+        {
+            ipset.publish_now(&ips).await;
         }
         if !ips.is_empty() {
             let joined = ips
@@ -1067,7 +1092,7 @@ async fn deliver_dns_response(
             };
             tracing::info!(
                 "{}",
-                crate::whitelist::dns_route_log_line(&domain, route.as_str(), action, &joined)
+                crate::whitelist::dns_route_log_line(domain, route.as_str(), action, &joined)
             );
         }
     }
@@ -1428,18 +1453,16 @@ impl<D: TunIo> TunProxy<D> {
             let device = Arc::clone(&self.writer);
             let ipset = self.ipset.clone();
             tokio::spawn(async move {
-                let mut on_response = move |payload: Bytes,
-                                            ctx: DnsQueryContext,
-                                            domain: Option<String>,
-                                            route| {
-                    let cache = cache.clone();
-                    let device = device.clone();
-                    let ipset = ipset.clone();
-                    async move {
-                        deliver_dns_response(payload, ctx, domain, route, cache, device, ipset)
-                            .await
-                    }
-                };
+                let mut on_response =
+                    move |payload: Bytes, ctx: DnsQueryContext, domain: Option<String>, route| {
+                        let cache = cache.clone();
+                        let device = device.clone();
+                        let ipset = ipset.clone();
+                        async move {
+                            deliver_dns_response(payload, ctx, domain, route, cache, device, ipset)
+                                .await
+                        }
+                    };
                 let _ = dns.run_local(&mut on_response).await;
             });
         }
@@ -1524,8 +1547,7 @@ impl<D: TunIo> TunProxy<D> {
                     Ok(n) if n == pkt.len() => {
                         if let Some(started) = stalled_since.take() {
                             let waited = started.elapsed();
-                            self.stats
-                                .record_tun_write_wait(waited.as_millis() as u64);
+                            self.stats.record_tun_write_wait(waited.as_millis() as u64);
                             if waited >= TUN_WRITE_STALL_WARN {
                                 tracing::warn!(
                                     "tun write stalled {}ms (queue {} bytes)",
@@ -1569,11 +1591,11 @@ impl<D: TunIo> TunProxy<D> {
             let notified = self.writer.notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if pending.is_none() {
-                if let Some(pkt) = self.writer.pop() {
-                    pending = Some(pkt);
-                    continue;
-                }
+            if pending.is_none()
+                && let Some(pkt) = self.writer.pop()
+            {
+                pending = Some(pkt);
+                continue;
             }
 
             // While a write is blocked the kernel queue is full, so retry on a
@@ -1886,11 +1908,7 @@ impl<D: TunIo> TunProxy<D> {
             // retransmit timers give up; an RST makes it reconnect at once,
             // and the fresh SYN is handled normally.
             self.stats.record_unknown_flow_rst();
-            crate::tun_trace!(
-                "unknown flow {}:{} (no SYN) -> RST",
-                dst_ip,
-                dst_port
-            );
+            crate::tun_trace!("unknown flow {}:{} (no SYN) -> RST", dst_ip, dst_port);
             self.send_tcp_rst(
                 key,
                 src_ip,
@@ -1915,14 +1933,13 @@ impl<D: TunIo> TunProxy<D> {
         // DNS hijack. The loop guard keeps the direct resolver socket's own
         // queries out of the hijack, otherwise they would be captured by the
         // very TUN they are trying to bypass.
-        if dst_port == 53 {
-            if let Some(dns) = &self.dns_proxy {
-                if src_port != dns.local_port() {
-                    return self
-                        .handle_dns_query(data, src_ip, src_port, dst_ip, dst_port)
-                        .await;
-                }
-            }
+        if dst_port == 53
+            && let Some(dns) = &self.dns_proxy
+            && src_port != dns.local_port()
+        {
+            return self
+                .handle_dns_query(data, src_ip, src_port, dst_ip, dst_port)
+                .await;
         }
 
         self.stats.record_udp_up(data.len() as u64);
@@ -1990,7 +2007,8 @@ impl<D: TunIo> TunProxy<D> {
                         // The socket, its table entry and this task all go with
                         // it; the next datagram from the app opens a fresh one.
                         let received =
-                            tokio::time::timeout(UDP_IDLE_TIMEOUT, socket.recv_from(&mut buf)).await;
+                            tokio::time::timeout(UDP_IDLE_TIMEOUT, socket.recv_from(&mut buf))
+                                .await;
                         let n = match received {
                             Ok(Ok((n, _peer))) => n,
                             Ok(Err(e)) => {
@@ -1998,12 +2016,12 @@ impl<D: TunIo> TunProxy<D> {
                                 break;
                             }
                             Err(_) => {
-                                crate::tun_trace!(
-                                    "udp flow {}:{} idle; closing",
+                                crate::tun_trace!("udp flow {}:{} idle; closing", dst_ip, dst_port);
+                                tracing::debug!(
+                                    "UDP flow {}:{} idle; reclaiming",
                                     dst_ip,
                                     dst_port
                                 );
-                                tracing::debug!("UDP flow {}:{} idle; reclaiming", dst_ip, dst_port);
                                 break;
                             }
                         };
@@ -2098,6 +2116,10 @@ impl<D: TunIo> TunProxy<D> {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "packet routing metadata is already split by the TUN parser"
+    )]
     async fn spawn_direct_tcp_flow(
         &self,
         key: FlowKey,
@@ -2168,9 +2190,10 @@ impl<D: TunIo> TunProxy<D> {
         {
             let map = self.udp_proxy_flows.flows.lock().await;
             if let Some(existing) = map.get(key) {
-                existing
-                    .last_send_ms
-                    .store(existing.created.elapsed().as_millis() as u64, Ordering::Relaxed);
+                existing.last_send_ms.store(
+                    existing.created.elapsed().as_millis() as u64,
+                    Ordering::Relaxed,
+                );
                 match existing.outbound.send(datagram) {
                     Ok(()) => return Ok(()),
                     // Recover the datagram from the failed send.
@@ -2247,7 +2270,11 @@ impl<D: TunIo> TunProxy<D> {
                 if !udp_proxy_idle_expired(idle_for) {
                     continue;
                 }
-                crate::tun_trace!("udp proxy flow {}:{} idle; closing", reap_key.dst_ip, reap_key.dst_port);
+                crate::tun_trace!(
+                    "udp proxy flow {}:{} idle; closing",
+                    reap_key.dst_ip,
+                    reap_key.dst_port
+                );
                 tracing::debug!(
                     "UDP proxy flow {}:{} idle for {}s; releasing",
                     reap_key.dst_ip,
@@ -2479,9 +2506,7 @@ impl<D: TunIo> TunProxy<D> {
                     .syn()
                     .ack(state.ack)
                     .write(&mut pkt, &[])
-                    .map_err(|e| {
-                        PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e))
-                    })?;
+                    .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
             }
             (IpAddr::V6(dst), IpAddr::V6(src)) => {
                 etherparse::PacketBuilder::ipv6(dst.octets(), src.octets(), 64)
@@ -2489,9 +2514,7 @@ impl<D: TunIo> TunProxy<D> {
                     .syn()
                     .ack(state.ack)
                     .write(&mut pkt, &[])
-                    .map_err(|e| {
-                        PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e))
-                    })?;
+                    .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
             }
             _ => return Ok(()),
         }
@@ -2513,33 +2536,6 @@ impl<D: TunIo> TunProxy<D> {
         r
     }
 
-    async fn send_tcp_ack(&self, state: &TcpFlowState, ack: u32) -> Result<()> {
-        let mut pkt = Vec::with_capacity(128);
-        match (state.dst_ip, state.src_ip) {
-            (IpAddr::V4(dst), IpAddr::V4(src)) => {
-                etherparse::PacketBuilder::ipv4(dst.octets(), src.octets(), 64)
-                    .tcp(state.dst_port, state.src_port, state.seq, 65535)
-                    .ack(ack)
-                    .write(&mut pkt, &[])
-                    .map_err(|e| {
-                        PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e))
-                    })?;
-            }
-            (IpAddr::V6(dst), IpAddr::V6(src)) => {
-                etherparse::PacketBuilder::ipv6(dst.octets(), src.octets(), 64)
-                    .tcp(state.dst_port, state.src_port, state.seq, 65535)
-                    .ack(ack)
-                    .write(&mut pkt, &[])
-                    .map_err(|e| {
-                        PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e))
-                    })?;
-            }
-            _ => return Ok(()),
-        }
-        self.writer.send(pkt).await;
-        Ok(())
-    }
-
     async fn send_tcp_rst(
         &self,
         _key: FlowKey,
@@ -2557,9 +2553,7 @@ impl<D: TunIo> TunProxy<D> {
                     .rst()
                     .ack(0)
                     .write(&mut pkt, &[])
-                    .map_err(|e| {
-                        PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e))
-                    })?;
+                    .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
             }
             (IpAddr::V6(dst), IpAddr::V6(src)) => {
                 etherparse::PacketBuilder::ipv6(dst.octets(), src.octets(), 64)
@@ -2567,9 +2561,7 @@ impl<D: TunIo> TunProxy<D> {
                     .rst()
                     .ack(0)
                     .write(&mut pkt, &[])
-                    .map_err(|e| {
-                        PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e))
-                    })?;
+                    .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
             }
             _ => return Ok(()),
         }
@@ -2584,6 +2576,10 @@ impl<D: TunIo> TunProxy<D> {
 /// believes it is talking to the destination (its SYN was answered long ago),
 /// so the relay just changes upstream: the flow state, the sequence numbers and
 /// everything the app already buffered carry over untouched.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "relay task receives each independently owned datapath endpoint"
+)]
 async fn retry_through_tunnel(
     rx_from_tun: tokio::sync::mpsc::UnboundedReceiver<Bytes>,
     device: Arc<TunWriter>,
@@ -2595,11 +2591,7 @@ async fn retry_through_tunnel(
     dst_port: u16,
     stats: Arc<TrafficStats>,
 ) -> Result<()> {
-    crate::tun_trace!(
-        "flow {}:{} retried through the tunnel",
-        dst_ip,
-        dst_port
-    );
+    crate::tun_trace!("flow {}:{} retried through the tunnel", dst_ip, dst_port);
     tcp_relay_task(
         rx_from_tun,
         device,
@@ -2614,6 +2606,10 @@ async fn retry_through_tunnel(
     .await
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "relay task receives each independently owned datapath endpoint"
+)]
 async fn tcp_relay_task(
     mut rx_from_tun: tokio::sync::mpsc::UnboundedReceiver<Bytes>,
     device: Arc<TunWriter>,
@@ -2729,13 +2725,21 @@ async fn tcp_relay_task(
             st.bytes_from_app,
             st.bytes_to_app,
             st.send_queue.len(),
-            if st.end_reason.is_empty() { "relay done" } else { st.end_reason }
+            if st.end_reason.is_empty() {
+                "relay done"
+            } else {
+                st.end_reason
+            }
         );
     }
     flows.remove(&key).await;
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "relay task receives each independently owned datapath endpoint"
+)]
 async fn tcp_direct_relay_task(
     mut rx_from_tun: tokio::sync::mpsc::UnboundedReceiver<Bytes>,
     device: Arc<TunWriter>,
@@ -3034,10 +3038,10 @@ fn decide_retransmit(state: &mut TcpFlowState, now: std::time::Instant) -> Retra
         state.retransmit_cooldown_until = None;
     }
 
-    if let Some(until) = state.retransmit_cooldown_until {
-        if now < until {
-            return RetransmitDecision::Cooldown;
-        }
+    if let Some(until) = state.retransmit_cooldown_until
+        && now < until
+    {
+        return RetransmitDecision::Cooldown;
     }
 
     // Roll the per-second budget window.
@@ -3194,14 +3198,14 @@ fn build_tcp_ack_packet(state: &TcpFlowState) -> Result<Vec<u8>> {
                 .tcp(state.dst_port, state.src_port, state.seq, 65535)
                 .ack(state.ack)
                 .write(&mut pkt, &[])
-                .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+                .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
         }
         (IpAddr::V6(dst), IpAddr::V6(src)) => {
             etherparse::PacketBuilder::ipv6(dst.octets(), src.octets(), 64)
                 .tcp(state.dst_port, state.src_port, state.seq, 65535)
                 .ack(state.ack)
                 .write(&mut pkt, &[])
-                .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+                .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
         }
         _ => {
             return Err(PhantomError::Protocol(
@@ -3227,7 +3231,7 @@ fn build_tcp_psh_packet_at(state: &TcpFlowState, seq: u32, payload: &[u8]) -> Re
                 .ack(state.ack)
                 .psh()
                 .write(&mut pkt, payload)
-                .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+                .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
         }
         (IpAddr::V6(dst), IpAddr::V6(src)) => {
             etherparse::PacketBuilder::ipv6(dst.octets(), src.octets(), 64)
@@ -3235,7 +3239,7 @@ fn build_tcp_psh_packet_at(state: &TcpFlowState, seq: u32, payload: &[u8]) -> Re
                 .ack(state.ack)
                 .psh()
                 .write(&mut pkt, payload)
-                .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+                .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
         }
         _ => {
             return Err(PhantomError::Protocol(
@@ -3256,7 +3260,7 @@ fn build_tcp_fin_packet(state: &TcpFlowState) -> Result<Vec<u8>> {
                 .ack(state.ack)
                 .fin()
                 .write(&mut pkt, &[])
-                .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+                .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
         }
         (IpAddr::V6(dst), IpAddr::V6(src)) => {
             etherparse::PacketBuilder::ipv6(dst.octets(), src.octets(), 64)
@@ -3264,7 +3268,7 @@ fn build_tcp_fin_packet(state: &TcpFlowState) -> Result<Vec<u8>> {
                 .ack(state.ack)
                 .fin()
                 .write(&mut pkt, &[])
-                .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+                .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
         }
         _ => {
             return Err(PhantomError::Protocol(
@@ -3292,7 +3296,7 @@ fn build_tcp_rst_packet(state: &TcpFlowState) -> Result<Vec<u8>> {
                 .rst()
                 .ack(state.ack)
                 .write(&mut pkt, &[])
-                .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+                .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
         }
         (IpAddr::V6(dst), IpAddr::V6(src)) => {
             etherparse::PacketBuilder::ipv6(dst.octets(), src.octets(), 64)
@@ -3300,7 +3304,7 @@ fn build_tcp_rst_packet(state: &TcpFlowState) -> Result<Vec<u8>> {
                 .rst()
                 .ack(state.ack)
                 .write(&mut pkt, &[])
-                .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+                .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
         }
         _ => {
             return Err(PhantomError::Protocol(
@@ -3325,13 +3329,13 @@ fn build_udp_packet(
             etherparse::PacketBuilder::ipv4(src.octets(), dst.octets(), 64)
                 .udp(src_port, dst_port)
                 .write(&mut pkt, payload)
-                .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+                .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
         }
         (IpAddr::V6(src), IpAddr::V6(dst)) => {
             etherparse::PacketBuilder::ipv6(src.octets(), dst.octets(), 64)
                 .udp(src_port, dst_port)
                 .write(&mut pkt, payload)
-                .map_err(|e| PhantomError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+                .map_err(|e| PhantomError::Io(std::io::Error::other(e)))?;
         }
         _ => {
             return Err(PhantomError::Protocol(
@@ -3586,7 +3590,8 @@ mod tests {
     /// ACK the app was waiting for could not be delivered at all.
     #[tokio::test]
     async fn pump_drains_the_write_queue_while_reads_never_become_ready() {
-        let written: Arc<std::sync::Mutex<Vec<Vec<u8>>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let written: Arc<std::sync::Mutex<Vec<Vec<u8>>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
         let proxy = Arc::new(TunProxy::new(
             MockTun::new(Arc::clone(&written)),
             "127.0.0.1:1080".parse().unwrap(),
@@ -3952,8 +3957,14 @@ mod tests {
         let t0 = std::time::Instant::now();
         let bad = "209.85.228.136".parse().unwrap();
         cache.remember(bad, t0);
-        assert!(cache.is_known_bad(bad, t0 + DIRECT_FAILURE_TTL - std::time::Duration::from_secs(1)));
-        assert!(!cache.is_known_bad(bad, t0 + DIRECT_FAILURE_TTL + std::time::Duration::from_secs(1)));
+        assert!(cache.is_known_bad(
+            bad,
+            t0 + DIRECT_FAILURE_TTL - std::time::Duration::from_secs(1)
+        ));
+        assert!(!cache.is_known_bad(
+            bad,
+            t0 + DIRECT_FAILURE_TTL + std::time::Duration::from_secs(1)
+        ));
     }
 
     #[test]
@@ -3961,7 +3972,9 @@ mod tests {
         let cache = DirectFailureCache::default();
         let t0 = std::time::Instant::now();
         for i in 0..(DIRECT_FAILURE_MAX + 64) {
-            let ip: IpAddr = format!("10.{}.{}.1", (i / 256) % 256, i % 256).parse().unwrap();
+            let ip: IpAddr = format!("10.{}.{}.1", (i / 256) % 256, i % 256)
+                .parse()
+                .unwrap();
             cache.remember(ip, t0 + std::time::Duration::from_millis(i as u64));
         }
         assert!(
