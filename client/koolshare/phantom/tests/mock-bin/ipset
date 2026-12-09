@@ -3,7 +3,30 @@
 # 每次调用追加一行；`restore` 还会把 stdin 的批量内容一起记下来。
 F="${MOCK_IPSET_FILE:-/tmp/mock-ipset.txt}"
 [ -f "$F" ] || : >"$F"
+STATE="${F}.names"
+[ -f "$STATE" ] || : >"$STATE"
 echo "ipset $*" >>"$F" 2>/dev/null
+case "$1" in
+    create)
+        grep -qx "$2" "$STATE" 2>/dev/null || echo "$2" >>"$STATE"
+        ;;
+    destroy)
+        grep -vx "$2" "$STATE" >"$STATE.tmp" 2>/dev/null
+        mv "$STATE.tmp" "$STATE" 2>/dev/null
+        ;;
+    list)
+        if [ "$2" = "-n" ]; then
+            if [ -n "${3:-}" ]; then
+                grep -qx "$3" "$STATE" 2>/dev/null && echo "$3"
+            else
+                cat "$STATE" 2>/dev/null
+            fi
+        elif [ -n "${2:-}" ]; then
+            grep -qx "$2" "$STATE" 2>/dev/null || exit 1
+            echo "Name: $2"
+        fi
+        ;;
+esac
 case "$*" in
     *restore*)
         while IFS= read -r line; do

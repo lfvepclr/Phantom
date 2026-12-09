@@ -106,8 +106,9 @@ cat /koolshare/etc/phantom/phantom.env 2>/dev/null || echo "(无 phantom.env)"
 echo ""
 echo "########## 3. 运行期文件（页面经 httpdb 的 /_temp/ 读） ##########"
 echo "物理目录 /tmp/upload :"
-ls -l /tmp/upload/phantom_log.txt /tmp/upload/phantom_status.txt 2>/dev/null || echo "(无 —— 未启动或仍是旧版本布局)"
+ls -l /tmp/upload/phantom_log.txt /tmp/upload/phantom_status.txt /tmp/phantom_active.env 2>/dev/null || echo "(无 —— 未启动或仍是旧版本布局)"
 echo "状态内容 : $(head -c 200 /tmp/upload/phantom_status.txt 2>/dev/null)"
+echo "生命周期锁: $([ -f /tmp/phantom.lock.d/pid ] && echo "存在 owner=$(cat /tmp/phantom.lock.d/pid 2>/dev/null)" || echo '无')"
 echo "历史死软链（应全空，本机 httpd 不服务 docroot 下的 .txt）:"
 ls -l /koolshare/webs/phantom_status.txt /koolshare/webs/phantom_log.txt 2>/dev/null || echo "(无)"
 ls -l /www/_temp/phantom_log.txt /www/_temp/phantom_status.txt 2>/dev/null || echo "(无)"
@@ -145,7 +146,14 @@ echo ""
 echo "########## 4. 进程 / 钩子 / 规则残留（未启用时应全空） ##########"
 pid=$(cat /tmp/phantom.pid 2>/dev/null)
 echo "pidfile   : ${pid:-（无）}"
-[ -n "$pid" ] && { kill -0 "$pid" 2>/dev/null && echo "进程      : running" || echo "进程      : 已退出"; }
+if [ -n "$pid" ]; then
+    pcmd=$(tr '\000' ' ' <"/proc/$pid/cmdline" 2>/dev/null)
+    if echo "$pcmd" | grep -q "phantom client"; then
+        echo "进程      : running（cmdline 已验证）"
+    else
+        echo "进程      : pid 已被复用或进程已退出（不得当成 phantom）"
+    fi
+fi
 ps 2>/dev/null | grep "[p]hantom" || echo "(无 phantom 进程)"
 echo "init.d    :"
 ls -l /koolshare/init.d/S98phantom.sh /koolshare/init.d/N98phantom.sh 2>/dev/null || echo "(无)"
@@ -178,7 +186,9 @@ enable=$("$DBUS0" get phantom_enable 2>/dev/null)
 trigger=$("$DBUS0" get phantom_run_trigger 2>/dev/null)
 echo "phantom_enable  : ${enable:-（空）}"
 echo "run_trigger     : ${trigger:-（空 —— 旧版本或从未启动）}"
-if [ -f /tmp/phantom.pid ] && kill -0 "$(cat /tmp/phantom.pid 2>/dev/null)" 2>/dev/null; then
+_pid=$(cat /tmp/phantom.pid 2>/dev/null)
+_pcmd=$(tr '\000' ' ' <"/proc/${_pid:-0}/cmdline" 2>/dev/null)
+if echo "$_pcmd" | grep -q "phantom client"; then
     proc_state="running"
 else
     proc_state="stopped"
@@ -207,7 +217,7 @@ if [ "${enable:-0}" = "1" ]; then
     else
         echo "结论            : 期望开、但进程没起来（看日志最后一条动作）"
     fi
-elif [ "$proc_state" = "running" ] || [ "$rules_state" = "规则在位" ]; then
+elif [ "$proc_state" = "running" ] || echo "$rules_state" | grep -q "规则在位"; then
     echo "结论            : **期望关、但仍有残留** —— 页面点「一键修复」或"
     echo "                  /bin/sh /koolshare/scripts/phantom_config.sh cleanup"
 else
@@ -303,7 +313,11 @@ echo ""
 echo "########## 9. dbus 键 ##########"
 DBUS=$(find_exe dbus)
 "$DBUS" list phantom 2>/dev/null | grep -v '^phantom_uri=' | head -n 40
-echo "uri       : $("$DBUS" get phantom_uri 2>/dev/null | sed 's|^\(phantom://\)[^@]*@|\1***@|; s|psk=[^&]*|psk=***|')"
+_masked_uri=$("$DBUS" get phantom_uri 2>/dev/null | sed 's|^\(phantom://\)[^@]*@|\1***@|')
+for _secret_key in psk password token secret key; do
+    _masked_uri=$(printf '%s' "$_masked_uri" | sed "s|\([?&]\)${_secret_key}=[^&#]*|\1${_secret_key}=***|g")
+done
+echo "uri       : $_masked_uri"
 
 echo ""
 echo "########## 核查结束 ##########"

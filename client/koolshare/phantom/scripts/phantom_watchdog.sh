@@ -18,6 +18,8 @@ done
 
 SCRIPTS_DIR="${PHANTOM_SCRIPTS_DIR:-/koolshare/scripts}"
 RUNTIME_DIR="${PHANTOM_RUNTIME_DIR:-/koolshare/etc/phantom}"
+BIN_DIR="${PHANTOM_BIN_DIR:-/koolshare/bin}"
+BIN="${BIN_DIR}/phantom"
 
 # 见 phantom_config.sh：Asuswrt 上 /usr/sbin/sh 是 memaccess 的软链，不是 shell
 if [ -x /bin/sh ]; then
@@ -98,8 +100,31 @@ set_cfg() {
     fi
 }
 
+pid_is_phantom() {
+    _pid="$1"
+    case "$_pid" in ''|*[!0-9]*) return 1 ;; esac
+    _cmd=$(tr '\000' ' ' <"/proc/$_pid/cmdline" 2>/dev/null)
+    if [ -z "$_cmd" ]; then
+        _cmd=$(ps -p "$_pid" -o command= 2>/dev/null)
+    fi
+    # Compare argv, not the whole command string: wrapper shells may contain
+    # the words "phantom client" while executing an unrelated remote command.
+    # shellcheck disable=SC2086
+    set -- $_cmd
+    case "${1:-}" in
+        "$BIN"|phantom) [ "${2:-}" = "client" ] && return 0 ;;
+        */sh|sh)
+            case "${2:-}" in
+                "$BIN"|phantom) [ "${3:-}" = "client" ] && return 0 ;;
+            esac
+            ;;
+    esac
+    return 1
+}
+
 is_running() {
-    [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null
+    _pid=$(cat "$PIDFILE" 2>/dev/null)
+    pid_is_phantom "$_pid"
 }
 
 # 每次巡检顺手裁剪日志：trim_log 原本只在页面点提交时跑，夜间高频连接能把

@@ -7,7 +7,11 @@ case "$1" in
         echo "phantom 0.1.0 (mock)"
         ;;
     client)
-        echo "mock phantom client args: $*"
+        # 并发/孤儿进程测试需要看到每一个真实启动的替身，而不只是最后写入
+        # pidfile 的那个。生产脚本必须自己保证最终只有一个实例。
+        [ -n "${MOCK_PHANTOM_PID_FILE:-}" ] && echo "$$" >>"$MOCK_PHANTOM_PID_FILE"
+        _safe_args=$(printf '%s' "$*" | sed 's|psk=[^& ]*|psk=***|g')
+        echo "mock phantom client args: ${_safe_args}"
         echo "PHANTOM_PROXY_DOMAINS=${PHANTOM_PROXY_DOMAINS:-unset}"
         echo "RUST_LOG=${RUST_LOG:-unset}"
         echo "NO_COLOR=${NO_COLOR:-unset}"

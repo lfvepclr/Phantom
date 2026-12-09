@@ -19,9 +19,12 @@ for candidate in /koolshare/etc/phantom/phantom.env /jffs/phantom/phantom.env; d
 done
 
 RUNTIME_DIR="${PHANTOM_RUNTIME_DIR:-/koolshare/etc/phantom}"
+BIN_DIR="${PHANTOM_BIN_DIR:-/koolshare/bin}"
+BIN="${BIN_DIR}/phantom"
 STATUS_JSON="${PHANTOM_STATUS:-/tmp/upload/phantom_status.txt}"
 PIDFILE="${PHANTOM_PIDFILE:-/tmp/phantom.pid}"
 STATUS_PIDFILE="${PHANTOM_STATUS_PIDFILE:-/tmp/phantom_status.pid}"
+ACTIVE_SNAPSHOT="${PHANTOM_ACTIVE_SNAPSHOT:-/tmp/phantom_active.env}"
 METRICS="http://127.0.0.1:9150/metrics"
 INTERVAL=3
 
@@ -75,6 +78,10 @@ CURL="${PHANTOM_CURL:-}"
 [ -n "$CURL" ] && [ -x "$CURL" ] || CURL=$(cmd_path curl)
 WGET="${PHANTOM_WGET:-}"
 [ -n "$WGET" ] && [ -x "$WGET" ] || WGET=$(cmd_path wget)
+IPSET="${PHANTOM_IPSET_BIN:-}"
+[ -n "$IPSET" ] && [ -x "$IPSET" ] || IPSET=$(cmd_path ipset)
+CRU="${PHANTOM_CRU:-}"
+[ -n "$CRU" ] && [ -x "$CRU" ] || CRU=$(cmd_path cru)
 
 # 「上次动作」随状态文件一起带给页面。
 #
@@ -116,15 +123,91 @@ read_run_trigger() {
 # 「开关到底是开还是关」才不再靠猜。
 #
 # 每 15 秒才查一次（ip/iptables 各一次 fork，2 秒一次的采样循环里不能每次都做）。
-RULES_STATE=0
-check_rules() {
+# 进程身份不能只靠 kill -0：pid 会复用，cron/watchdog 也会启动别的 shell。
+# router 有 /proc；测试机和开发机没有时退回 ps。
+pid_is_phantom() {
+    _pid="$1"
+    case "$_pid" in ''|*[!0-9]*) return 1 ;; esac
+    _cmd=$(tr '\000' ' ' <"/proc/$_pid/cmdline" 2>/dev/null)
+    if [ -z "$_cmd" ]; then
+        _cmd=$(ps -p "$_pid" -o command= 2>/dev/null)
+    fi
+    # argv structure, not a cmdline substring: `sh -c 'echo phantom client'`
+    # must not be mistaken for the tunnel.
+    # shellcheck disable=SC2086
+    set -- $_cmd
+    case "${1:-}" in
+        "$BIN"|phantom) [ "${2:-}" = "client" ] && return 0 ;;
+        */sh|sh)
+            case "${2:-}" in
+                "$BIN"|phantom) [ "${3:-}" = "client" ] && return 0 ;;
+            esac
+            ;;
+    esac
+    return 1
+}
+
+find_phantom_pids() {
+    if [ -d /proc ]; then
+        for _d in /proc/[0-9]*; do
+            _p=${_d##*/}
+            pid_is_phantom "$_p" && echo "$_p"
+        done
+        return 0
+    fi
+    ps -A -o pid= -o command= 2>/dev/null | while read -r _p _cmd; do
+        case "$_cmd" in *"phantom client"*) echo "$_p" ;; esac
+    done
+}
+
+resolve_phantom_pid() {
+    _p=$(cat "$PIDFILE" 2>/dev/null)
+    if [ -n "$_p" ] && pid_is_phantom "$_p"; then
+        printf '%s' "$_p"
+        return 0
+    fi
+    [ -f "$PIDFILE" ] && rm -f "$PIDFILE" 2>/dev/null
+    _p=$(find_phantom_pids | head -n 1)
+    [ -n "$_p" ] && printf '%s' "$_p"
+}
+
+check_iprule() {
+    ip rule show 2>/dev/null | grep -qE "lookup[[:space:]]+${STATUS_TABLE:-200}([[:space:]]|$)"
+}
+
+check_iptables() {
     _lan=$(printf '%s' "${STATUS_LAN_IF:-br0}" | cut -d' ' -f1)
     _tun="${STATUS_TUN_NAME:-phantom0}"
-    _table="${STATUS_TABLE:-200}"
-    ip rule show 2>/dev/null | grep -qE "lookup[[:space:]]+${_table}([[:space:]]|$)" || return 1
     iptables -S FORWARD 2>/dev/null | grep -q -- "-i ${_lan} -o ${_tun} " || return 1
     iptables -S FORWARD 2>/dev/null | grep -q -- "-i ${_tun} -o ${_lan} " || return 1
+}
+
+check_ipset() {
+    [ -n "$IPSET" ] || return 1
+    "$IPSET" list -n "${PHANTOM_IPSET:-phantom_proxy}" 2>/dev/null \
+        | grep -qx "${PHANTOM_IPSET:-phantom_proxy}"
+}
+
+check_cron() {
+    [ "$(get_cfg_lite enable)" = "0" ] || return 1
+    [ -n "$CRU" ] && "$CRU" l 2>/dev/null | grep -q phantom_
+}
+
+check_rules() {
+    check_iprule || return 1
+    check_iptables || return 1
     return 0
+}
+
+residual_components() {
+    _r=""
+    _p=$(resolve_phantom_pid)
+    [ -n "$_p" ] && _r="proc"
+    check_iprule && _r="${_r}${_r:+,}iprule"
+    check_iptables || _r="${_r}${_r:+,}iptables"
+    check_ipset && _r="${_r}${_r:+,}ipset"
+    check_cron && _r="${_r}${_r:+,}cron"
+    printf '%s' "$_r"
 }
 
 # 采样进程只在「隧道正在跑」时存在，所以这些值读一次就够
@@ -139,6 +222,14 @@ get_cfg_lite() {
 STATUS_LAN_IF=$(get_cfg_lite lan_if); [ -n "$STATUS_LAN_IF" ] || STATUS_LAN_IF="br0"
 STATUS_TUN_NAME=$(get_cfg_lite tun_name); [ -n "$STATUS_TUN_NAME" ] || STATUS_TUN_NAME="phantom0"
 STATUS_TABLE=$(get_cfg_lite table); [ -n "$STATUS_TABLE" ] || STATUS_TABLE="200"
+# 已生效配置可能与页面刚保存但尚未重启的配置不同。状态采样以实际启动时
+# 的快照为准，修改 LAN/TUN/表号后仍能看出旧转发面是否真的清掉。
+if [ -f "$ACTIVE_SNAPSHOT" ]; then
+    . "$ACTIVE_SNAPSHOT" 2>/dev/null
+    [ -n "${ACTIVE_LAN_IF:-}" ] && STATUS_LAN_IF="$ACTIVE_LAN_IF"
+    [ -n "${ACTIVE_TUN_NAME:-}" ] && STATUS_TUN_NAME="$ACTIVE_TUN_NAME"
+    [ -n "${ACTIVE_TABLE:-}" ] && STATUS_TABLE="$ACTIVE_TABLE"
+fi
 
 # curl 优先，没有就退到 busybox wget（部分精简固件只带 wget）
 fetch() {
@@ -150,13 +241,15 @@ fetch() {
 }
 
 write_empty() {
-    # 即使 metrics 读不到，也要把「进程还在不在、规则还在不在」照实写出来：
-    # 页面正是靠这三者区分「已停止」和「进程/规则残留」的。
-    _ep=$(cat "$PIDFILE" 2>/dev/null)
+    # 这里是采样循环的退出路径，最容易把上一轮的 RULES_STATE 和陈旧 pid
+    # 当成新事实写出去。每次都必须重新探测，不能复用缓存。
+    _ep=$(resolve_phantom_pid)
     case "$_ep" in ''|*[!0-9]*) _ep=0 ;; esac
+    if check_rules; then RULES_STATE=1; else RULES_STATE=0; fi
+    _residual=$(residual_components | tr -d '"\\\n\r')
     _tr=$(read_run_trigger | tr -d '"\\')
     cat >"${STATUS_JSON}.tmp" 2>/dev/null <<EOF
-{"ts":$(date +%s),"running":0,"up_rate":0,"down_rate":0,"total_up":0,"total_down":0,"udp_up":0,"udp_down":0,"conns":0,"direct":0,"proxy":0,"cpu":0,"gw":"-","ipset":0,"fd":0,"fdl":0,"rules":${RULES_STATE},"proc":${_ep},"trigger":"${_tr}","last_act":"$(read_last_act | tr -d '\\"')"}
+{"ts":$(date +%s),"running":0,"up_rate":0,"down_rate":0,"total_up":0,"total_down":0,"udp_up":0,"udp_down":0,"conns":0,"direct":0,"proxy":0,"cpu":0,"gw":"-","ipset":0,"fd":0,"fdl":0,"rules":${RULES_STATE},"proc":${_ep},"trigger":"${_tr}","residual":"${_residual}","last_act":"$(read_last_act | tr -d '\\"')"}
 EOF
     mv "${STATUS_JSON}.tmp" "${STATUS_JSON}" 2>/dev/null
     chmod 644 "${STATUS_JSON}" 2>/dev/null
@@ -244,7 +337,7 @@ while :; do
         prev_ticks=$ticks
 
         cat >"${STATUS_JSON}.tmp" 2>/dev/null <<EOF
-{"ts":${now},"running":1,"up_rate":${up_rate},"down_rate":${down_rate},"total_up":${total_up},"total_down":${total_down},"udp_up":${udp_up},"udp_down":${udp_down},"conns":${conns},"direct":${direct},"proxy":${proxy},"cpu":${cpu},"gw":"${gw}","ipset":${ipset_entries},"fd":${fd_used},"fdl":${fd_limit},"rules":${RULES_STATE},"proc":${pid},"trigger":"${trigger_val}","last_act":"$(read_last_act | tr -d '\\"')"}
+{"ts":${now},"running":1,"up_rate":${up_rate},"down_rate":${down_rate},"total_up":${total_up},"total_down":${total_down},"udp_up":${udp_up},"udp_down":${udp_down},"conns":${conns},"direct":${direct},"proxy":${proxy},"cpu":${cpu},"gw":"${gw}","ipset":${ipset_entries},"fd":${fd_used},"fdl":${fd_limit},"rules":${RULES_STATE},"proc":${pid},"trigger":"${trigger_val}","residual":"","last_act":"$(read_last_act | tr -d '\\"')"}
 EOF
         mv "${STATUS_JSON}.tmp" "${STATUS_JSON}" 2>/dev/null
         chmod 644 "${STATUS_JSON}" 2>/dev/null

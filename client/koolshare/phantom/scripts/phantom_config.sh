@@ -50,9 +50,12 @@ LOG="${PHANTOM_LOG:-/tmp/upload/phantom_log.txt}"
 STATUS_JSON="${PHANTOM_STATUS:-/tmp/upload/phantom_status.txt}"
 PIDFILE="${PHANTOM_PIDFILE:-/tmp/phantom.pid}"
 STATUS_PIDFILE="${PHANTOM_STATUS_PIDFILE:-/tmp/phantom_status.pid}"
+ACTIVE_SNAPSHOT="${PHANTOM_ACTIVE_SNAPSHOT:-/tmp/phantom_active.env}"
+LOCK_DIR="${PHANTOM_LOCK_DIR:-/tmp/phantom.lock.d}"
 CONF_FILE="${PHANTOM_CONF:-${RUNTIME_DIR}/etc/phantom.toml}"
 DOMAINS_FILE="${PHANTOM_DOMAINS:-${RUNTIME_DIR}/etc/proxy_domains.txt}"
 USER_CONF="${RUNTIME_DIR}/etc/phantom.conf"
+LOCK_HELD="${PHANTOM_LIFECYCLE_LOCK_HELD:-0}"
 
 # gateway.rs 用 Command::new("ip") 调用外部命令，不写绝对路径，
 # 所以必须保证 PATH 里有 /sbin 与 /usr/sbin。
@@ -136,6 +139,45 @@ if [ "${KS_MODE}" = "1" ] && "$DBUS" get ${module}_version >/dev/null 2>&1; then
 else
     USE_DBUS=0
 fi
+
+# ---------------------------------------------------------------- 生命周期互斥
+#
+# 页面提交、watchdog、cron 和 nat-start 都可能同时触发 stop/restart。两条
+# restart 交错执行时，A 刚拉起的规则会被 B 的 cleanup 删掉，表现就是「进程
+# 在跑但外网不通」。BusyBox 不一定有 flock，用 mkdir 的原子性做锁。
+release_lifecycle_lock() {
+    [ "${LOCK_HELD:-0}" = "1" ] || return 0
+    _owner=$(cat "$LOCK_DIR/pid" 2>/dev/null)
+    [ "$_owner" = "$$" ] && rm -f "$LOCK_DIR/pid" 2>/dev/null
+    rmdir "$LOCK_DIR" 2>/dev/null
+    LOCK_HELD=0
+    PHANTOM_LIFECYCLE_LOCK_HELD=0
+}
+
+acquire_lifecycle_lock() {
+    [ "${LOCK_HELD:-0}" = "1" ] && return 0
+    _tries=0
+    while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+        _owner=$(cat "$LOCK_DIR/pid" 2>/dev/null)
+        if [ -z "$_owner" ] || ! kill -0 "$_owner" 2>/dev/null; then
+            rm -f "$LOCK_DIR/pid" 2>/dev/null
+            rmdir "$LOCK_DIR" 2>/dev/null
+            continue
+        fi
+        _tries=$((_tries + 1))
+        if [ "$_tries" -ge 120 ]; then
+            log_line "错误：等待生命周期锁超时（owner=${_owner:-未知}）"
+            return 1
+        fi
+        sleep 0.1 2>/dev/null || sleep 1
+    done
+    echo "$$" >"$LOCK_DIR/pid"
+    LOCK_HELD=1
+    PHANTOM_LIFECYCLE_LOCK_HELD=1
+    export PHANTOM_LIFECYCLE_LOCK_HELD
+    trap 'release_lifecycle_lock' 0 1 2 15
+    return 0
+}
 
 # ---------------------------------------------------------------- 配置读写
 
@@ -390,6 +432,18 @@ uri_with_proto() {
     printf '%s' "$out"
 }
 
+# 日志/诊断只展示 URI 的结构，不展示任何认证材料。除了 phantom:// 公钥，
+# 查询串里的 psk 等参数也同样是秘密；历史版本只打码公钥，真机日志曾因此
+# 留下完整 PSK。
+redact_uri() {
+    _uri_redacted=$(printf '%s' "$1" | sed 's|^\(phantom://\)[^@]*@|\1***@|')
+    for _secret_key in psk password token secret key; do
+        _uri_redacted=$(printf '%s' "$_uri_redacted" \
+            | sed "s|\([?&]\)${_secret_key}=[^&#]*|\1${_secret_key}=***|g")
+    done
+    printf '%s' "$_uri_redacted"
+}
+
 # 域名白字符过滤：只保留 [a-z0-9.-_*]，其余丢弃，避免脏数据进入白名单文件
 sanitize_domain() {
     printf '%s' "$1" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9._*-]//g'
@@ -491,7 +545,75 @@ build_args() {
 # ---------------------------------------------------------------- 进程管理
 
 is_running() {
-    [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null
+    _p=$(resolve_phantom_pid)
+    if [ -n "$_p" ] && pid_is_phantom "$_p"; then
+        # 无 pidfile 的孤儿进程被找到后先接管，stop 才能杀掉真实 PID。
+        [ "$(cat "$PIDFILE" 2>/dev/null)" = "$_p" ] || echo "$_p" >"$PIDFILE"
+        return 0
+    fi
+    return 1
+}
+
+pid_is_phantom() {
+    _pid="$1"
+    case "$_pid" in ''|*[!0-9]*) return 1 ;; esac
+    _cmd=$(tr '\000' ' ' <"/proc/$_pid/cmdline" 2>/dev/null)
+    if [ -z "$_cmd" ]; then
+        _cmd=$(ps -p "$_pid" -o command= 2>/dev/null)
+    fi
+    # Only inspect the first three argv entries. A wrapper shell such as
+    # `sh -c 'echo phantom client; sleep 30'` has those words later in argv[2]
+    # but is not the tunnel; substring matching used to kill the SSH shell
+    # that invoked stop/start.
+    # shellcheck disable=SC2086
+    set -- $_cmd
+    case "${1:-}" in
+        "$BIN"|phantom) [ "${2:-}" = "client" ] && return 0 ;;
+        */sh|sh)
+            case "${2:-}" in
+                "$BIN"|phantom) [ "${3:-}" = "client" ] && return 0 ;;
+            esac
+            ;;
+    esac
+    return 1
+}
+
+pid_is_status_loop() {
+    _pid="$1"
+    case "$_pid" in ''|*[!0-9]*) return 1 ;; esac
+    _cmd=$(tr '\000' ' ' <"/proc/$_pid/cmdline" 2>/dev/null)
+    if [ -z "$_cmd" ]; then
+        _cmd=$(ps -p "$_pid" -o command= 2>/dev/null)
+    fi
+    case "$_cmd" in *"phantom_status.sh"*) return 0 ;; esac
+    return 1
+}
+
+find_phantom_pids() {
+    if [ -d /proc ]; then
+        for _d in /proc/[0-9]*; do
+            _p=${_d##*/}
+            pid_is_phantom "$_p" && echo "$_p"
+        done
+        return 0
+    fi
+    ps -A -o pid= -o command= 2>/dev/null | while read -r _p _cmd; do
+        case "$_cmd" in *"phantom client"*) echo "$_p" ;; esac
+    done
+}
+
+resolve_phantom_pid() {
+    _p=$(cat "$PIDFILE" 2>/dev/null)
+    if [ -n "$_p" ] && pid_is_phantom "$_p"; then
+        printf '%s' "$_p"
+        return 0
+    fi
+    if [ -f "$PIDFILE" ]; then
+        log_line "清理陈旧 pidfile：${_p:-空} 不是 phantom 进程"
+        rm -f "$PIDFILE" 2>/dev/null
+    fi
+    _p=$(find_phantom_pids | head -n 1)
+    [ -n "$_p" ] && printf '%s' "$_p"
 }
 
 # metrics 是「隧道真的在工作」的唯一活证据。
@@ -523,15 +645,52 @@ write_zero_status() {
     # 而这份「已停止」是刚刚真实写下的，不该被当成过期数据。
     # rules/proc/trigger 一并给全，页面的「期望/实际」核对才有依据。
     printf '%s\n' \
-        "{\"ts\":$(date +%s),\"running\":0,\"up_rate\":0,\"down_rate\":0,\"total_up\":0,\"total_down\":0,\"udp_up\":0,\"udp_down\":0,\"conns\":0,\"direct\":0,\"proxy\":0,\"cpu\":0,\"gw\":\"-\",\"ipset\":0,\"fd\":0,\"fdl\":0,\"rules\":0,\"proc\":0,\"trigger\":\"\",\"last_act\":\"$(get_cfg last_act | tr -d '\"')\"}" \
+        "{\"ts\":$(date +%s),\"running\":0,\"up_rate\":0,\"down_rate\":0,\"total_up\":0,\"total_down\":0,\"udp_up\":0,\"udp_down\":0,\"conns\":0,\"direct\":0,\"proxy\":0,\"cpu\":0,\"gw\":\"-\",\"ipset\":0,\"fd\":0,\"fdl\":0,\"rules\":0,\"proc\":0,\"trigger\":\"\",\"residual\":\"\",\"last_act\":\"$(get_cfg last_act | tr -d '\"')\"}" \
         >"$STATUS_JSON" 2>/dev/null
     chmod 644 "$STATUS_JSON" 2>/dev/null
 }
 
-cleanup_rules() {
-    lan_if=$(get_cfg lan_if); [ -n "$lan_if" ] || lan_if="br0"
-    table=$(get_cfg table);   [ -n "$table" ] || table="200"
-    tun_name=$(get_cfg tun_name); [ -n "$tun_name" ] || tun_name="phantom0"
+load_active_snapshot() {
+    ACTIVE_LAN_IF=""
+    ACTIVE_TABLE=""
+    ACTIVE_TUN_NAME=""
+    ACTIVE_DNS_SENTINEL=""
+    if [ -f "$ACTIVE_SNAPSHOT" ]; then
+        . "$ACTIVE_SNAPSHOT" 2>/dev/null
+    fi
+}
+
+write_active_snapshot() {
+    _lan=$(get_cfg lan_if); [ -n "$_lan" ] || _lan="br0"
+    _table=$(get_cfg table); [ -n "$_table" ] || _table="200"
+    _tun=$(get_cfg tun_name); [ -n "$_tun" ] || _tun="phantom0"
+    _sentinel=$(sed -n 's/^dns = "\([0-9.]*\):53"$/\1/p' "$CONF_FILE" 2>/dev/null | head -n 1)
+    [ -n "$_sentinel" ] || _sentinel="8.8.8.8"
+    # `tr -d '\n'` 在部分 BusyBox 上会把字母 n/r 也当成删除集合，曾把
+    # `phantom0` 写成 `phatom0`。这里改成白名单过滤。
+    _safe_lan=$(printf '%s' "$_lan" | tr -cd 'A-Za-z0-9._- ')
+    _safe_table=$(printf '%s' "$_table" | tr -cd '0-9')
+    _safe_tun=$(printf '%s' "$_tun" | tr -cd 'A-Za-z0-9._-')
+    _safe_sentinel=$(printf '%s' "$_sentinel" | tr -cd '0-9.')
+    cat >"${ACTIVE_SNAPSHOT}.tmp" 2>/dev/null <<EOF
+ACTIVE_LAN_IF='${_safe_lan}'
+ACTIVE_TABLE='${_safe_table}'
+ACTIVE_TUN_NAME='${_safe_tun}'
+ACTIVE_DNS_SENTINEL='${_safe_sentinel}'
+EOF
+    [ -s "${ACTIVE_SNAPSHOT}.tmp" ] && mv "${ACTIVE_SNAPSHOT}.tmp" "$ACTIVE_SNAPSHOT"
+    chmod 600 "$ACTIVE_SNAPSHOT" 2>/dev/null
+}
+
+cleanup_rules_for() {
+    lan_if="$1"
+    table="$2"
+    tun_name="$3"
+    sentinel="$4"
+    [ -n "$lan_if" ] || return 0
+    [ -n "$table" ] || table="200"
+    [ -n "$tun_name" ] || tun_name="phantom0"
+    [ -n "$sentinel" ] || sentinel="8.8.8.8"
     for iface in $lan_if; do
         while ip rule del iif "$iface" lookup "$table" 2>/dev/null; do :; done
         while ip rule del iif "$iface" lookup main 2>/dev/null; do :; done
@@ -543,13 +702,6 @@ cleanup_rules() {
     done
     ip route flush table "$table" 2>/dev/null
 
-    # iptables 侧同样要回滚：--gateway 插的 FORWARD ACCEPT 与 LAN 53 端口 DNAT
-    # 在进程正常退出时由它自己删，僵死/被 SIGKILL 时不会 —— 残留的规则会把
-    # 全屋流量丢进一个不存在的 tun（现象：插件是关的，却断网）。
-    # DNAT 的目标地址取自生成的 client.toml（gateway 的 dns_sentinel），
-    # 拿不到就按默认 8.8.8.8 试。
-    sentinel=$(sed -n 's/^dns = "\([0-9.]*\):53"$/\1/p' "$CONF_FILE" 2>/dev/null | head -n 1)
-    [ -n "$sentinel" ] || sentinel="8.8.8.8"
     # `iptables -D` 是**按完整规范匹配**的：`--set-xmark 0x1/0x1` 与旧写法
     # `--set-mark 1`（等价于 `0x1/0xffffffff`）掩码不同，删不掉对方。所以每种
     # 规则都按「带掩码（新）→ 无掩码（旧）」各删一遍，升级路径才不留残渣。
@@ -599,7 +751,28 @@ cleanup_rules() {
     # 掩码形态（当前）与无掩码形态（旧包）都清。
     while ip rule del fwmark "$mark_spec" lookup "$table" 2>/dev/null; do :; done
     while ip rule del fwmark "$fw_dec" lookup "$table" 2>/dev/null; do :; done
+    return 0
+}
+
+cleanup_rules() {
+    current_lan=$(get_cfg lan_if); [ -n "$current_lan" ] || current_lan="br0"
+    current_table=$(get_cfg table); [ -n "$current_table" ] || current_table="200"
+    current_tun=$(get_cfg tun_name); [ -n "$current_tun" ] || current_tun="phantom0"
+    current_sentinel=$(sed -n 's/^dns = "\([0-9.]*\):53"$/\1/p' "$CONF_FILE" 2>/dev/null | head -n 1)
+    [ -n "$current_sentinel" ] || current_sentinel="8.8.8.8"
+
+    load_active_snapshot
+    log_line "清理转发面：current=${current_lan}/${current_tun}/${current_table} active=${ACTIVE_LAN_IF:-none}/${ACTIVE_TUN_NAME:-none}/${ACTIVE_TABLE:-none}"
+    cleanup_rules_for "$current_lan" "$current_table" "$current_tun" "$current_sentinel"
+    if [ -n "${ACTIVE_LAN_IF:-}" ] \
+       && { [ "$ACTIVE_LAN_IF" != "$current_lan" ] \
+            || [ "$ACTIVE_TABLE" != "$current_table" ] \
+            || [ "$ACTIVE_TUN_NAME" != "$current_tun" ]; }; then
+        cleanup_rules_for "$ACTIVE_LAN_IF" "${ACTIVE_TABLE:-200}" \
+            "${ACTIVE_TUN_NAME:-phantom0}" "${ACTIVE_DNS_SENTINEL:-8.8.8.8}"
+    fi
     ipset destroy "${PHANTOM_IPSET:-phantom_proxy}" 2>/dev/null
+    rm -f "$ACTIVE_SNAPSHOT" 2>/dev/null
     return 0
 }
 
@@ -614,24 +787,28 @@ DOH_RESOLVER_IPS="1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 9.9.9.9 149.112.112.112 \
 208.67.222.222 208.67.220.220 94.140.14.14 94.140.15.15 185.228.168.9 185.228.169.9 \
 76.76.2.0 76.76.10.0"
 
+insert_once() {
+    iptables -C "$@" 2>/dev/null && return 0
+    iptables -I "$@" 2>/dev/null
+}
+
 apply_doh_block() {
     lan_if=$(get_cfg lan_if); [ -n "$lan_if" ] || lan_if="br0"
     for iface in $lan_if; do
         # DoT（853）先拦：手机 Private DNS 走这条，命中即回落。
-        iptables -I FORWARD -i "$iface" -p tcp --dport 853 -j REJECT 2>/dev/null
-        iptables -I FORWARD -i "$iface" -p udp --dport 853 -j REJECT 2>/dev/null
+        insert_once FORWARD -i "$iface" -p tcp --dport 853 -j REJECT
+        insert_once FORWARD -i "$iface" -p udp --dport 853 -j REJECT
         for ip in $DOH_RESOLVER_IPS; do
             # tcp-reset 让浏览器立刻失败并回落，而不是等超时。
-            iptables -I FORWARD -i "$iface" -d "$ip" -p tcp --dport 443 \
-                -j REJECT --reject-with tcp-reset 2>/dev/null
+            insert_once FORWARD -i "$iface" -d "$ip" -p tcp --dport 443 \
+                -j REJECT --reject-with tcp-reset
         done
     done
     return 0
 }
 
-remove_doh_block() {
-    lan_if=$(get_cfg lan_if); [ -n "$lan_if" ] || lan_if="br0"
-    for iface in $lan_if; do
+remove_doh_block_for() {
+    for iface in $1; do
         while iptables -D FORWARD -i "$iface" -p tcp --dport 853 -j REJECT 2>/dev/null; do :; done
         while iptables -D FORWARD -i "$iface" -p udp --dport 853 -j REJECT 2>/dev/null; do :; done
         for ip in $DOH_RESOLVER_IPS; do
@@ -642,10 +819,20 @@ remove_doh_block() {
     return 0
 }
 
+remove_doh_block() {
+    lan_if=$(get_cfg lan_if); [ -n "$lan_if" ] || lan_if="br0"
+    load_active_snapshot
+    remove_doh_block_for "$lan_if"
+    if [ -n "${ACTIVE_LAN_IF:-}" ] && [ "$ACTIVE_LAN_IF" != "$lan_if" ]; then
+        remove_doh_block_for "$ACTIVE_LAN_IF"
+    fi
+    return 0
+}
+
 stop_status_loop() {
     if [ -f "$STATUS_PIDFILE" ]; then
         spid=$(cat "$STATUS_PIDFILE" 2>/dev/null)
-        [ -n "$spid" ] && kill "$spid" 2>/dev/null
+        pid_is_status_loop "$spid" && kill "$spid" 2>/dev/null
         rm -f "$STATUS_PIDFILE"
     fi
     return 0
@@ -694,6 +881,29 @@ stop() {
     return 0
 }
 
+kill_unmanaged_phantoms() {
+    _kept=""
+    for _p in $(find_phantom_pids); do
+        [ "$_p" = "$$" ] && continue
+        _kept="${_kept}${_kept:+,}${_p}"
+        kill "$_p" 2>/dev/null
+    done
+    [ -n "$_kept" ] || return 0
+    log_act "清理无 pidfile 的 phantom 实例：${_kept}"
+    _n=0
+    while [ "$_n" -lt 20 ]; do
+        _alive=""
+        for _p in $(printf '%s' "$_kept" | tr ',' ' '); do
+            kill -0 "$_p" 2>/dev/null && _alive="$_alive $_p"
+        done
+        [ -z "$_alive" ] && return 0
+        sleep 0.1 2>/dev/null || sleep 1
+        _n=$((_n + 1))
+    done
+    for _p in $_alive; do kill -9 "$_p" 2>/dev/null; done
+    return 0
+}
+
 start() {
     # **关就是关。**
     # 开机钩子（init.d/S98 → ks-wan-start.sh start）、cron 的定时重启、看门狗都会
@@ -720,6 +930,15 @@ start() {
         # 否则只是在黑洞上再叠一个。
         log_act "检测到进程僵死（metrics 无响应），强制重启"
         stop
+    else
+        # pidfile 可能陈旧，也可能被手工删掉后留下孤儿。启动前先把这些
+        # 「看得见/看不见的旧实例」和内核残留收干净，避免第二条隧道撞上
+        # 端口/TUN，或新规则被旧 cleanup 反手删掉。
+        stop_status_loop
+        kill_unmanaged_phantoms
+        rm -f "$PIDFILE" 2>/dev/null
+        cleanup_rules
+        write_zero_status
     fi
     if [ ! -x "$BIN" ]; then
         log_act "错误：二进制不存在或不可执行：$BIN"
@@ -762,7 +981,7 @@ start() {
     uri=$(uri_with_proto "$uri" "$proto")
 
     # 连接串含密钥，日志里只留 host 部分
-    safe_uri=$(printf '%s' "$uri" | sed 's|^\(phantom://\)[^@]*@|\1***@|')
+    safe_uri=$(redact_uri "$uri")
     log_act "启动 Phantom（模式 $(get_cfg mode)，协议 ${proto}，服务端 ${safe_uri}）"
 
     write_toml
@@ -800,6 +1019,7 @@ start() {
     sleep 3
     if is_running; then
         log_act "启动成功（pid $(cat "$PIDFILE" 2>/dev/null)）"
+        write_active_snapshot
         set_cfg run_trigger "$TRIGGER"
         set_cfg last_act "$(last_act_now 已启动)"
         start_status_loop
@@ -932,12 +1152,6 @@ apply() {
     export PHANTOM_TRIGGER=user
     enable=$(get_cfg enable)
     if [ "$enable" = "1" ]; then
-        # 加密 DNS 拦截随开关即时生效（隧道已在跑时 start 会早退，不会重放）
-        if [ "$(get_cfg block_doh)" != "0" ]; then
-            apply_doh_block
-        else
-            remove_doh_block
-        fi
         set_cfg last_act "$(last_act_now 正在启动…)"
         # **已经跑着的时候必须重启，不能只 start。**
         # start 在「进程在跑且 metrics 健康」时会直接早退，于是 client.toml /
@@ -1090,6 +1304,12 @@ fi
 
 # 回包必须在任何耗时动作之前，否则页面会一直等到 httpdb 超时
 api_ack
+
+case "$ACTION" in
+    1|start|start_force|stop|restart|cleanup|start_nat|ks)
+        acquire_lifecycle_lock || exit 1
+        ;;
+esac
 
 case "$ACTION" in
     1)        apply ;;

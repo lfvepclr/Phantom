@@ -59,7 +59,7 @@
 <script>
 // 前端修订号：页面右上角会显示，用来确认浏览器加载的是哪一版
 // （改了 UI 就 +1，排查「改了没生效」时先看这个数字）
-var PHANTOM_UI_REV = '13';
+var PHANTOM_UI_REV = '14';
 var dbus = {};
 // 「期望」= 服务端已经保存的开关值（不是开关控件当前的值：控件改了但没点提交
 // 属于「尚未生效」）。页面把它和状态文件里的「实际」并排显示，用户才能一眼
@@ -561,6 +561,17 @@ function poll_interval_ms() {
 
 // 状态渲染的唯一入口：期望（dbus 已保存值）与实际（状态文件）分开显示，
 // 不一致就直说，并给出可执行的补救动作。
+function residual_label(raw) {
+	var parts = String(raw || "").split(","), names = [], i, map = {
+		proc: "进程", iprule: "ip rule", iptables: "iptables", ipset: "ipset", cron: "定时任务"
+	};
+	for (i = 0; i < parts.length; i++) {
+		if (!parts[i]) { continue; }
+		names.push(map[parts[i]] || parts[i]);
+	}
+	return names.join("、");
+}
+
 function render_state(st, errText) {
 	var want = saved_want;
 	var wantText = (want === "1") ? "开" : (want === "0" ? "关" : "未知");
@@ -569,6 +580,8 @@ function render_state(st, errText) {
 	var running = !!(st && Number(st.running) === 1);
 	var proc = st ? Number(st.proc || 0) : 0;
 	var rules = !!(st && Number(st.rules) === 1);
+	var residual = st ? String(st.residual || "") : "";
+	var residualText = residual_label(residual);
 	var stale = false;
 	if (st && st.ts !== undefined) {
 		if (_lastStatusTs !== st.ts) { _lastStatusTs = st.ts; _lastStatusAt = Date.now(); }
@@ -582,8 +595,8 @@ function render_state(st, errText) {
 	} else if (running && !stale) {
 		actualText = "运行中";
 		actualCls = "phantom-badge-running";
-	} else if (proc > 0 || rules) {
-		actualText = "残留（进程或规则还在）";
+	} else if (residual || proc > 0 || rules) {
+		actualText = "残留（" + (residualText || "进程或规则") + "）";
 		actualCls = "phantom-badge-error";
 	} else if (stale) {
 		actualText = "状态未知（采样已停止）";
@@ -594,9 +607,9 @@ function render_state(st, errText) {
 	}
 
 	// 不一致的三种形态，各自给出补救建议
-	if (!errText && want === "0" && (proc > 0 || rules || running)) {
-		mismatch = "插件处于<b>关闭</b>状态，但" + (proc > 0 ? "进程仍在（pid " + proc + "）" : "")
-			+ ((proc > 0 && rules) ? "、" : "") + (rules ? "转发规则仍在" : "")
+	if (!errText && want === "0" && (residual || proc > 0 || rules || running)) {
+		mismatch = "插件处于<b>关闭</b>状态，但仍有残留：" + (residualText || "进程或转发规则")
+			+ (proc > 0 ? "（pid " + proc + "）" : "")
 			+ "。这会让 LAN 流量继续被导入隧道（或留下黑洞路由）。"
 			+ "<a href=\"javascript:cleanup_residue();\" style=\"margin-left:8px;\">一键修复</a>";
 	} else if (!errText && want === "1" && !running && !stale) {

@@ -26,6 +26,10 @@ SPEC="$*"
 KEY="${TABLE}-${CHAIN}"
 
 case "$OP" in
+    -C|--check)
+        grep -q -- "^$KEY $SPEC\$" "$F" 2>/dev/null
+        exit $?
+        ;;
     -S|--list)
         if [ -n "$CHAIN" ]; then
             while IFS= read -r line; do

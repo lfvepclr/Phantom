@@ -92,6 +92,9 @@ rm -f /koolshare/init.d/S98${module}.sh /koolshare/init.d/N98${module}.sh >/dev/
 rm -f /tmp/upload/phantom_log.txt /tmp/upload/phantom_status.txt >/dev/null 2>&1
 rm -f /tmp/upload/phantom_perf.log /tmp/upload/phantom_health.txt /tmp/phantom_perf.state >/dev/null 2>&1
 rm -f /tmp/phantom_log.txt /tmp/phantom_status.txt /tmp/phantom.pid /tmp/phantom_status.pid >/dev/null 2>&1
+rm -f /tmp/phantom_active.env /tmp/phantom_active.env.tmp /tmp/phantom_detach.pid >/dev/null 2>&1
+rm -f /tmp/phantom.lock.d/pid >/dev/null 2>&1
+rmdir /tmp/phantom.lock.d >/dev/null 2>&1
 rm -f "/koolshare/webs/phantom_status.txt" "/koolshare/webs/phantom_log.txt" >/dev/null 2>&1
 rm -f /www/_temp/phantom_log.txt /www/_temp/phantom_status.txt >/dev/null 2>&1
 

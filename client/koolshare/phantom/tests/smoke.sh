@@ -162,10 +162,12 @@ export MOCK_CRON_FILE="${ROOT:-/tmp}/mock-cron.txt"
 export MOCK_IP_FILE="${ROOT:-/tmp}/mock-ip.txt"
 export MOCK_IPTABLES_FILE="${ROOT:-/tmp}/mock-iptables.txt"
 export MOCK_IPSET_FILE="${ROOT:-/tmp}/mock-ipset.txt"
+export MOCK_PHANTOM_PID_FILE="${ROOT:-/tmp}/mock-phantom-pids.txt"
 # 脚本回包（/_resp/<id>）会被 mock curl 记到这里，用来断言软件中心契约
 export PHANTOM_ACK_CAPTURE="${ROOT:-/tmp}/mock-ack.txt"
 rm -f "$MOCK_DBUS_FILE" "$MOCK_CRON_FILE" "$MOCK_IP_FILE" "$MOCK_IPTABLES_FILE" \
-      "$MOCK_IPSET_FILE" "$PHANTOM_ACK_CAPTURE" "${ROOT:-/tmp}/mock-metrics-n"
+      "$MOCK_IPSET_FILE" "$MOCK_PHANTOM_PID_FILE" "$PHANTOM_ACK_CAPTURE" \
+      "${MOCK_IPSET_FILE}.names" "${ROOT:-/tmp}/mock-metrics-n"
 
 # 组装待安装的离线包（含 mock 二进制）
 PKG="$(dirname "$INST_DIR")/pkg_phantom"
@@ -246,6 +248,33 @@ grep -q "ulimit -n" "$CFG_EARLY" 2>/dev/null \
 grep -q -- "--gateway-mode" "$CFG_EARLY" 2>/dev/null \
     && ok "build_args 传递 --gateway-mode" \
     || bad "build_args 未传递 --gateway-mode"
+
+step "控制面生命周期与状态真相（源码防回归）"
+STATUS_SH="$SCRIPTS_DIR_T/phantom_status.sh"
+grep -q "pid_is_phantom" "$CFG_EARLY" 2>/dev/null \
+    && ok "进程身份按 /proc/<pid>/cmdline 校验" \
+    || bad "is_running 仍可能把复用的 PID 当成 phantom"
+grep -q "acquire_lifecycle_lock" "$CFG_EARLY" 2>/dev/null \
+    && ok "生命周期动作有互斥锁" \
+    || bad "apply/start/stop/restart 没有互斥，可能并发互相删规则"
+grep -q "PHANTOM_ACTIVE_SNAPSHOT" "$CFG_EARLY" 2>/dev/null \
+    && ok "保存已生效配置快照，供改配置后的 stop 清理旧规则" \
+    || bad "stop 只按当前配置清理，改 LAN/TUN/table 后会残留"
+grep -q "iptables -C" "$CFG_EARLY" 2>/dev/null \
+    && ok "DoH 拦截规则插入前先做存在性检查" \
+    || bad "重复提交会给 DoH 规则叠加副本"
+grep -q "check_rules" "$STATUS_SH" 2>/dev/null \
+    && awk '/^write_empty\(\) \{/,/^}/' "$STATUS_SH" | grep -q "check_rules" \
+    && ok "写「未运行」状态时重新检查真实规则" \
+    || bad "写「未运行」状态时仍复用上一轮 rules 缓存"
+grep -q '"residual"' "$STATUS_SH" 2>/dev/null \
+    && ok "状态 JSON 带结构化残留分类" \
+    || bad "状态 JSON 仍只有笼统 rules/proc"
+if grep -q 'st\.residual' "$INST_DIR/webs/Module_phantom.asp" 2>/dev/null; then
+    ok "页面显示具体残留类型"
+else
+    bad "页面仍只显示笼统的「进程或规则还在」"
+fi
 
 step "页面自检"
 ASP="$INST_DIR/webs/Module_phantom.asp"
@@ -679,6 +708,11 @@ if grep "启动 Phantom（" "$LOG" | grep -q "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 else
     ok "日志中连接串已脱敏"
 fi
+if grep -q "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" "$LOG" 2>/dev/null; then
+    bad "启动日志中出现明文 PSK，应一并脱敏"
+else
+    ok "启动日志中的 PSK 已脱敏"
+fi
 
 step "国内解析器池（多台 DNS 备选，避免单点）"
 # 只有一台国内解析器就是单点故障：那家抽风时整屋普通域名都解析不出来。
@@ -973,6 +1007,11 @@ if grep -q "uri      = phantom://\*\*\*@" "${ROOT:-/tmp}/diag.txt"; then
 else
     bad "诊断报告未脱敏"
 fi
+if grep -q "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" "${ROOT:-/tmp}/diag.txt"; then
+    bad "诊断报告中出现明文 PSK"
+else
+    ok "诊断报告中的 PSK 已脱敏"
+fi
 
 step "看门狗"
 "$SH" "$SCRIPTS_DIR_T/phantom_watchdog.sh" >/dev/null 2>&1
@@ -1069,6 +1108,125 @@ sleep 1
 [ -f "$RUN_PID" ] && bad "stop 后 pidfile 仍存在" || ok "stop 后 pidfile 已清理"
 [ -f "$RUN_STATUS_PID" ] && bad "stop 后采样循环仍在" || ok "stop 后采样循环已退出"
 grep -q '"running":0' "$RUN_STATUS" 2>/dev/null && ok "stop 后状态已重置为未运行" || bad "stop 后状态未重置为未运行"
+
+step "状态采样退出：不能把上一轮 rules 和陈旧 PID 写成残留"
+setcfg enable 1
+"$SH" "$CONF_SH" start >/dev/null 2>&1
+i=0
+while [ $i -lt 50 ]; do
+    [ -f "$RUN_PID" ] && kill -0 "$(cat "$RUN_PID" 2>/dev/null)" 2>/dev/null && break
+    sleep 0.1
+    i=$((i + 1))
+done
+# 先制造一套「当前规则在位」的观测，再清掉真实规则并杀掉隧道。
+# 采样循环退出时若复用 RULES_STATE 缓存，就会把 rules=1 永久写给页面。
+echo "rule fwmark 0x1/0x1 lookup 200 priority 9050" >>"$MOCK_IP_FILE"
+echo "filter-FORWARD -i br0 -o phantom0 -j ACCEPT" >>"$MOCK_IPTABLES_FILE"
+echo "filter-FORWARD -i phantom0 -o br0 -j ACCEPT" >>"$MOCK_IPTABLES_FILE"
+i=0
+while [ $i -lt 90 ]; do
+    grep -q '"rules":1' "$RUN_STATUS" 2>/dev/null && break
+    sleep 0.2
+    i=$((i + 1))
+done
+: >"$MOCK_IP_FILE"
+: >"$MOCK_IPTABLES_FILE"
+stale_pid=$(cat "$RUN_PID" 2>/dev/null)
+kill "$stale_pid" 2>/dev/null
+i=0
+while [ $i -lt 100 ]; do
+    grep -q '"running":0' "$RUN_STATUS" 2>/dev/null && break
+    sleep 0.2
+    i=$((i + 1))
+done
+stop_proc=$(sed -n 's/.*"proc":\([0-9][0-9]*\).*/\1/p' "$RUN_STATUS" 2>/dev/null | head -n 1)
+stop_rules=$(sed -n 's/.*"rules":\([0-9][0-9]*\).*/\1/p' "$RUN_STATUS" 2>/dev/null | head -n 1)
+[ "$stop_proc" = "0" ] && ok "隧道退出后状态 proc=0（不保留陈旧 pid）" \
+    || bad "隧道退出后状态仍报告陈旧 pid=${stop_proc:-空}"
+[ "$stop_rules" = "0" ] && ok "隧道退出后重新检查并报告 rules=0" \
+    || bad "隧道退出后仍复用上一轮 rules=${stop_rules:-空}"
+rm -f "$RUN_PID" "$RUN_STATUS_PID"
+
+step "陈旧 pidfile 不得误判或误杀无关进程"
+# 包装 shell 的命令行里故意包含 “phantom client” 字样。进程判定必须看 argv
+# 结构，不能对整个 cmdline 做子串匹配，否则会误杀正在执行 stop/start 的 SSH shell。
+"$SH" -c 'echo "phantom client"; sleep 30' >/dev/null 2>&1 &
+other_pid=$!
+echo "$other_pid" >"$RUN_PID"
+"$SH" "$CONF_SH" status >"${ROOT:-/tmp}/stale-pid-status.txt" 2>&1
+if grep -q "phantom: not running" "${ROOT:-/tmp}/stale-pid-status.txt"; then
+    ok "复用的无关 PID 不被当成 phantom"
+else
+    bad "复用的无关 PID 被误判为运行中"
+fi
+[ -f "$RUN_PID" ] && bad "无效 pidfile 未清理" || ok "无效 pidfile 已清理"
+kill -0 "$other_pid" 2>/dev/null && ok "无关进程没有被误杀" || bad "无关进程被插件误杀"
+kill "$other_pid" 2>/dev/null
+wait "$other_pid" 2>/dev/null
+
+step "残留启动自愈与旧配置快照清理"
+echo "rule fwmark 0x1/0x1 lookup 200 priority 9050" >>"$MOCK_IP_FILE"
+echo "filter-FORWARD -i br0 -o phantom0 -j ACCEPT" >>"$MOCK_IPTABLES_FILE"
+setcfg lan_if br0
+setcfg enable 1
+"$SH" "$CONF_SH" start >/dev/null 2>&1
+i=0
+while [ $i -lt 50 ]; do
+    [ -f "$RUN_PID" ] && kill -0 "$(cat "$RUN_PID" 2>/dev/null)" 2>/dev/null && break
+    sleep 0.1
+    i=$((i + 1))
+done
+snapshot_file="${ROOT:-/tmp}/tmp/phantom_active.env"
+if [ -f "$snapshot_file" ] && grep -q "ACTIVE_LAN_IF='br0'" "$snapshot_file" \
+   && grep -q "ACTIVE_TUN_NAME='phantom0'" "$snapshot_file"; then
+    ok "启动成功后在运行期目录写入生效配置快照（LAN/TUN 未被 sanitize 改写）"
+else
+    bad "生效配置快照缺失或字段被改写（$(cat "$snapshot_file" 2>/dev/null | tr '\n' ';')）"
+fi
+if grep -q "fwmark" "$MOCK_IP_FILE" 2>/dev/null; then
+    bad "start 前没有清理陈旧 ip rule"
+else
+    ok "start 前清理了陈旧 ip rule"
+fi
+# start 成功后写入生效快照；随后只改 dbus，不再重启，模拟用户改了 LAN 接口。
+echo "rule fwmark 0x1/0x1 lookup 200 priority 9050" >>"$MOCK_IP_FILE"
+echo "filter-FORWARD -i br0 -o phantom0 -j ACCEPT" >>"$MOCK_IPTABLES_FILE"
+setcfg lan_if br1
+"$SH" "$CONF_SH" stop >/dev/null 2>&1
+if grep -q "fwmark" "$MOCK_IP_FILE" 2>/dev/null; then
+    bad "改 LAN 接口后 stop 没按生效快照清理旧 ip rule"
+else
+    ok "改 LAN 接口后 stop 仍清理了旧 ip rule"
+fi
+if grep -q -- "-i br0 -o phantom0 -j ACCEPT" "$MOCK_IPTABLES_FILE" 2>/dev/null; then
+    bad "改 LAN 接口后 stop 没按生效快照清理旧 FORWARD 规则"
+else
+    ok "改 LAN 接口后 stop 仍清理了旧 FORWARD 规则"
+fi
+setcfg lan_if br0
+rm -f "$RUN_PID" "$RUN_STATUS_PID"
+
+step "并发 restart 必须串行且最终只有一个实例"
+setcfg enable 1
+"$SH" "$CONF_SH" start >/dev/null 2>&1
+: >"$MOCK_PHANTOM_PID_FILE"
+"$SH" "$CONF_SH" restart >/dev/null 2>&1 &
+restart_a=$!
+"$SH" "$CONF_SH" restart >/dev/null 2>&1 &
+restart_b=$!
+wait "$restart_a" 2>/dev/null
+wait "$restart_b" 2>/dev/null
+sleep 1
+live_n=0
+while IFS= read -r p; do
+    [ -n "$p" ] && kill -0 "$p" 2>/dev/null && live_n=$((live_n + 1))
+done <"$MOCK_PHANTOM_PID_FILE"
+[ "$live_n" = "1" ] && ok "两个并发 restart 后只剩 1 个 phantom 实例" \
+    || bad "并发 restart 后仍有 ${live_n} 个 phantom 实例"
+[ -d "${ROOT:-/tmp}/tmp/phantom.lock.d" ] && bad "生命周期锁目录未释放" \
+    || ok "生命周期锁正常释放"
+"$SH" "$CONF_SH" stop >/dev/null 2>&1
+setcfg enable 1
 
 # ---------------------------------------------------------------- 卸载
 

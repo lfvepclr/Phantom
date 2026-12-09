@@ -184,7 +184,16 @@ httpdb 先把 `fields` 写进 dbus，再执行 `/koolshare/scripts/<method> <id>
 > `/koolshare/webs`，页面因此永远读不到状态与日志，表现为「状态卡一直未运行、
 > 日志页空白」。前端保留 docroot 路径仅作其它固件的兜底。
 >
-> pidfile 仍在 `/tmp` —— 重启后自动清空，避免陈旧 pid 被复用导致误判「服务已在运行」。
+> pidfile 仍在 `/tmp`，但**不再只信 `kill -0`**：脚本会解析
+> `/proc/<pid>/cmdline` 的 argv 结构，确认它是
+> `/koolshare/bin/phantom client`（或测试替身 `sh <...>/phantom client`）。
+> 不能对整串做 `phantom client` 子串匹配——远程执行 stop/start 的
+> `sh -c "… phantom client …"` 会被误杀。PID 被其它进程复用时，旧 pidfile
+> 会被删除，无关进程不会被误判或误杀。
+>
+> 状态 JSON 的 `residual` 是逗号分隔的实际残留分类：
+> `proc,iprule,iptables,ipset,cron`。页面据此显示具体残留项，而不是笼统的
+> “进程或规则还在”。
 
 ### 4.4 安装布局文件
 
@@ -195,6 +204,13 @@ PHANTOM_KS / PHANTOM_SCRIPTS_DIR / PHANTOM_BIN_DIR / PHANTOM_RUNTIME_DIR
 PHANTOM_LOG / PHANTOM_STATUS / PHANTOM_PIDFILE
 PHANTOM_STATUS_PIDFILE / PHANTOM_CONF / PHANTOM_DOMAINS / PHANTOM_UI
 ```
+
+运行期还有两个非敏感控制文件：
+
+- `/tmp/phantom_active.env`：最近一次成功启动时实际使用的 LAN/TUN/table/sentinel；
+  stop 会同时按当前配置和该快照清理，修改接口/表号后也不会留下旧规则。
+- `/tmp/phantom.lock.d/`：生命周期互斥锁；页面提交、watchdog、cron、nat-start
+  不会同时执行 stop/restart 而互相删规则。
 
 ## 5. 构建与安装
 
@@ -658,6 +674,8 @@ ts,cpu_pct,conns,fd,fd_limit,ct,fc_hw,fc_sw,d_up,d_dn,t_up,t_dn,ipset,gw,dns_ms,
 | 开机钩子 | `ks-wan-start.sh` 执行 `init.d/S98phantom.sh start`，而 `start` 不读总开关 | `start` 读 `phantom_enable`，≠1 时只记一行「已关闭，忽略 start」 |
 | 定时重启 | `cru` 里的 `phantom_config.sh restart` 只受 `cron_enable` 控制；`stop()` 也不删它 | 注册条件是 `enable=1 且 cron_enable=1`；`stop()` 结束即同步（关闭时自动摘除） |
 | 页面 | 开关是本地控件、必须点提交才落库；开关关着时页面**根本不查真实状态** | 任何时候都查状态文件，并并排显示「期望：开/关」「实际：运行中/已停止/残留」 |
+| 并发生命周期 | 页面、watchdog、cron、nat-start 可同时 stop/restart，后一条会删掉前一条刚装的规则 | `apply/start/stop/restart/cleanup/start_nat` 由原子目录锁串行化 |
+| 状态退出 | 采样循环退出时复用上一轮 `rules` 缓存，并把死亡 PID 写回页面 | 退出前重新探测真实进程与规则，陈旧 pidfile 立即删除 |
 
 自查（纯只读）：
 
@@ -676,6 +694,10 @@ ssh -p <SSH端口> admin@<路由器IP> '
 - **提交即生效**：过去隧道健康时点提交只会 `start`，而 `start` 遇到「在跑且健康」会直接
   早退 —— `client.toml` / `proxy_domains.txt` 都不重写，用户看到「提交成功」但隧道用
   的还是旧配置。现在已经在跑就 `restart`（干净回滚 → 用新配置起来），页面仍是毫秒级返回。
+- **启动前自愈**：若没有有效 pidfile，start 会先清理无主 phantom 进程、旧规则和旧
+  ipset，再启动新实例；不会出现“旧规则还在、新进程又装一套”的叠加状态。
+- **日志脱敏**：除 URI 公钥外，查询参数中的
+  `psk/password/token/secret/key` 也全部打码；诊断报告和 live-check 使用同一规则。
 
 ### 10.2 为什么「第一次打开某个站点会顿一下」
 

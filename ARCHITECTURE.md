@@ -384,6 +384,9 @@ Module_phantom.asp  ──GET/POST /_api/──▶  /koolshare/scripts/phantom_c
 | 平台检测 | `/koolshare` + `/usr/bin/skipd` + 内核 ≥ 4.1，否则拒绝安装或降级 `/jffs` |
 | 软件中心调用 | `POST /_api/ {id, method, params, fields}` → httpdb 先落 dbus，再执行 `scripts/<method> <id> <params...>`；脚本必须回包 `127.0.0.1:3030/_resp/<id>` |
 | 状态与日志通道 | 物理文件 `/tmp/upload/phantom_{status,log}.txt`，页面经 httpdb 的 `/_temp/<name>` 读（docroot 下的 `.txt` 一律 404） |
+| 生命周期一致性 | `apply/start/stop/restart/cleanup/start_nat` 由 `/tmp/phantom.lock.d` 串行化；进程身份以 `/proc/<pid>/cmdline` 为准 |
+| 生效配置快照 | `/tmp/phantom_active.env` 保存 LAN/TUN/table/sentinel；停止时当前配置与旧快照都回滚 |
+| 残留真相 | 状态 JSON 的 `residual` 精确标注 `proc/iprule/iptables/ipset/cron`；采样退出前重新探测，不复用缓存 |
 | 开机 / nat 钩子 | `init.d/S98phantom.sh start`（wan-start）、`init.d/N98phantom.sh start_nat`（iptables 被重建时补规则） |
 
 细节与排障见 [`client/koolshare/README.md`](client/koolshare/README.md)。

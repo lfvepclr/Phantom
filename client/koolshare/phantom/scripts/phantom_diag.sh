@@ -31,7 +31,12 @@ section() {
 }
 
 mask_uri() {
-    printf '%s' "$1" | sed 's|^\(phantom://\)[^@]*@|\1***@|; s|\(psk=\)[^&]*|\1***|'
+    _masked=$(printf '%s' "$1" | sed 's|^\(phantom://\)[^@]*@|\1***@|')
+    for _secret_key in psk password token secret key; do
+        _masked=$(printf '%s' "$_masked" \
+            | sed "s|\([?&]\)${_secret_key}=[^&#]*|\1${_secret_key}=***|g")
+    done
+    printf '%s' "$_masked"
 }
 
 conf_get() {
