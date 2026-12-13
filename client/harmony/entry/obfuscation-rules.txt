@@ -5,3 +5,23 @@
 -enable-toplevel-obfuscation
 -enable-filename-obfuscation
 -enable-export-obfuscation
+
+# ArkGuard must not rename properties imported from the native NAPI module.
+# The release build previously shipped `libphantom_harmony.so` successfully,
+# but property obfuscation renamed every call site so ArkTS saw
+# `phantomHarmonyStart === undefined`. Keep the complete public bridge.
+-keep-property-name
+phantomHarmonyStart
+phantomHarmonyStartConfig
+phantomHarmonyStop
+phantomHarmonyGetStatus
+phantomHarmonyGetLastError
+phantomHarmonyGetLogs
+phantomHarmonyGetStats
+phantomHarmonyOnNetworkChange
+phantomHarmonySetTrace
+phantomHarmonySetUserRules
+phantomHarmonyServerStart
+phantomHarmonyServerStop
+phantomHarmonyServerStatus
+phantomHarmonyServerLastError

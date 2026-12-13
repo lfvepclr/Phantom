@@ -1115,14 +1115,24 @@ fn build_harmony(release: bool) -> Result<()> {
     let app_cert = signing_dir.join("OpenHarmonyAppCertChain.cer");
     let debug_profile = signing_dir.join("OpenHarmonyDebug.p7b");
 
+    let mut missing = Vec::new();
     for (name, path) in [
         ("keystore", &keystore),
         ("app cert chain", &app_cert),
         ("debug profile", &debug_profile),
     ] {
         if !path.exists() {
-            bail!("Signing file '{}' not found: {}", name, path.display());
+            missing.push(format!("{name}: {}", path.display()));
         }
+    }
+    if !missing.is_empty() {
+        println!();
+        println!("  Unsigned HAP built: {}", unsigned_hap.display());
+        println!("  Signing skipped: {}", missing.join("; "));
+        println!(
+            "  Configure DevEco Signing Configs or provide client/harmony/signing/OpenHarmony*."
+        );
+        return Ok(());
     }
 
     let signed_name = if release {
@@ -1175,6 +1185,21 @@ fn build_harmony_unsigned(root: &Path, release: bool) -> Result<()> {
     let harmony_dir = root.join("client/harmony");
     let target = "aarch64-unknown-linux-ohos";
     let profile = if release { "release" } else { "debug" };
+    let napi_guard = root.join("scripts/check-harmony-napi-obfuscation.py");
+    let mut guard = Command::new("python3");
+    guard.arg(&napi_guard).current_dir(root);
+    run_cmd(&mut guard, "Check Harmony NAPI obfuscation rules")?;
+    let deveco_sdk = env::var("DEVECO_SDK_HOME")
+        .unwrap_or_else(|_| "/Applications/DevEco-Studio.app/Contents/sdk".to_string());
+    let ohos_ndk_home =
+        env::var("OHOS_NDK_HOME").unwrap_or_else(|_| format!("{deveco_sdk}/default/openharmony"));
+    let ohos_native = Path::new(&ohos_ndk_home).join("native");
+    if !ohos_native.is_dir() {
+        bail!(
+            "HarmonyOS NDK not found at {}. Set DEVECO_SDK_HOME or OHOS_NDK_HOME.",
+            ohos_native.display()
+        );
+    }
 
     // ── Step 1: Build Rust .so ──
     let mut cmd = cargo_cmd();
@@ -1186,6 +1211,7 @@ fn build_harmony_unsigned(root: &Path, release: bool) -> Result<()> {
     if release {
         cmd.arg("--release");
     }
+    cmd.env("OHOS_NDK_HOME", &ohos_ndk_home);
     cmd.current_dir(root);
     run_cmd(&mut cmd, "Build phantom-harmony .so")?;
 
@@ -1208,8 +1234,6 @@ fn build_harmony_unsigned(root: &Path, release: bool) -> Result<()> {
     println!("  Copied .so -> {}", so_dst.display());
 
     // ── Step 3: hvigor assembleHap ──
-    let deveco_sdk = env::var("DEVECO_SDK_HOME")
-        .unwrap_or_else(|_| "/Applications/DevEco-Studio.app/Contents/sdk".to_string());
     let node_home = env::var("NODE_HOME")
         .unwrap_or_else(|_| "/Applications/DevEco-Studio.app/Contents/tools/node".to_string());
     let hvigorw = "/Applications/DevEco-Studio.app/Contents/tools/hvigor/bin/hvigorw";

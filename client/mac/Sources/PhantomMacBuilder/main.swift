@@ -56,6 +56,39 @@ struct PhantomMacBuilder {
         return ""
     }
 
+    /// Read every linked library path from a Mach-O via `otool -L`.
+    ///
+    /// The Rust cdylib's own LC_ID_DYLIB can differ from the path the linker
+    /// bakes into the Swift executable (cargo's build output vs. `deps/` copy).
+    /// Rewriting must therefore use the executable's actual LC_LOAD_DYLIB,
+    /// not the dylib's self-reported install name.
+    static func readLinkedLibraries(_ path: String) -> [String] {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/otool")
+        p.arguments = ["-L", path]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = Pipe()
+        do {
+            try p.run()
+        } catch {
+            return []
+        }
+        p.waitUntilExit()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let raw = String(data: data, encoding: .utf8) ?? ""
+        return raw.split(separator: "\n").compactMap { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard let first = trimmed.split(whereSeparator: \.isWhitespace).first else {
+                return nil
+            }
+            let candidate = String(first)
+            return candidate.hasPrefix("/") || candidate.hasPrefix("@")
+                ? candidate
+                : nil
+        }
+    }
+
     /// Build a complete, Gatekeeper-friendly Info.plist. Required keys:
     ///   * CFBundleExecutable        — without this, macOS shows
     ///                                 "Phantom.app may be damaged or incomplete"
@@ -261,19 +294,35 @@ struct PhantomMacBuilder {
         try plistXML.write(toFile: "\(contents)/Info.plist", atomically: true, encoding: .utf8)
         print("✅ Wrote Info.plist (Gatekeeper-complete)")
 
-        // 5. Rewrite PhantomMac's LC_LOAD_DYLIB so the binary resolves the
-        // dylib via rpath (`@executable_path/../Frameworks`) instead of the
-        // cargo-embedded absolute path.
-        if !oldInstallName.isEmpty, oldInstallName != newInstallName {
+        // 5. Rewrite PhantomMac's actual LC_LOAD_DYLIB entries so the binary
+        // resolves the dylib via rpath (`@executable_path/../Frameworks`).
+        // Cargo may link through target/release/deps even when the dylib's
+        // LC_ID_DYLIB points at build/.../out, so use otool's executable view.
+        let embeddedRustLibs = readLinkedLibraries(exeDst).filter {
+            $0.contains("/libphantom_client.dylib")
+        }
+        guard !embeddedRustLibs.isEmpty else {
+            print("❌ Phantom executable has no libphantom_client.dylib load entry")
+            exit(1)
+        }
+        for linkedLib in embeddedRustLibs where linkedLib != newInstallName {
             let changeStatus = try shell(
                 "/usr/bin/install_name_tool",
-                ["-change", oldInstallName, newInstallName, exeDst]
+                ["-change", linkedLib, newInstallName, exeDst]
             )
             guard changeStatus == 0 else {
-                print("❌ Failed to rewrite PhantomMac LC_LOAD_DYLIB")
+                print("❌ Failed to rewrite PhantomMac LC_LOAD_DYLIB: \(linkedLib)")
                 exit(1)
             }
-            print("✅ Rewrote PhantomMac LC_LOAD_DYLIB: \(oldInstallName) → \(newInstallName)")
+            print("✅ Rewrote PhantomMac LC_LOAD_DYLIB: \(linkedLib) → \(newInstallName)")
+        }
+        let remainingRustLibs = readLinkedLibraries(exeDst).filter {
+            $0.contains("/libphantom_client.dylib") && $0 != newInstallName
+        }
+        guard remainingRustLibs.isEmpty else {
+            print("❌ Phantom executable still has absolute Rust dylib references:")
+            remainingRustLibs.forEach { print("   \($0)") }
+            exit(1)
         }
 
         // 6. Sign the .app bundle. `install_name_tool` invalidated the

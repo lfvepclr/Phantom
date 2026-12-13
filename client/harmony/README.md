@@ -473,6 +473,12 @@ cp ../../target/aarch64-unknown-linux-ohos/release/libphantom_harmony.so \
 > 3 年 + 发布 Profile）」方案见
 > [docs/SIGNING_AND_STARTUP_TROUBLESHOOTING.md](docs/SIGNING_AND_STARTUP_TROUBLESHOOTING.md)。
 
+> ⚠️ **Release 混淆必须保留 NAPI 导出**：`entry/obfuscation-rules.txt` 中的
+> `-keep-property-name` 必须列出 `libphantom_harmony.so` 的全部公开函数。
+> ArkGuard 若重命名 `phantomHarmonyStart` 等属性，Debug 包正常而 Release 包会在
+> TUN 创建后报 `undefined is not callable`；这是属性混淆问题，不是 NAPI `.so`
+> 缺失或 LTO 问题。
+
 > 推荐做法：在 DevEco Studio 里打开 `client/harmony`，连接真机后勾选
 > **File → Project Structure → Signing Configs → Automatically generate signature**
 > （需登录华为开发者账号；IDE 会自动生成 p12/cer/p7b 并把设备 UDID 写进调试

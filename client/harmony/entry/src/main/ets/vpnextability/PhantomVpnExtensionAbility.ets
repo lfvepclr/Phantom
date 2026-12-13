@@ -153,21 +153,49 @@ export default class PhantomVpnExtensionAbility extends VpnExtensionAbility {
 
     this.vpnConn.create(config).then((tunFd: number) => {
       console.info(`[Phantom] TUN established, fd=${tunFd}`);
+      console.info(
+        `[Phantom] NAPI exports start=${typeof phantomLib.phantomHarmonyStart}` +
+          ` startConfig=${typeof phantomLib.phantomHarmonyStartConfig}` +
+          ` setRules=${typeof phantomLib.phantomHarmonySetUserRules}`,
+      );
       // Routing state is built once per start, so the rules the user edited in
       // the settings sheet have to be in before `phantomHarmonyStart` — after
       // it they would silently wait for the next connection.
       const userRules: string = readUserRules(this.filesDir);
       if (userRules.length > 0) {
-        const rulesRc: number = phantomLib.phantomHarmonySetUserRules(userRules);
-        console.info(`[Phantom] user rules rc=${rulesRc}`);
+        try {
+          const rulesRc: number = phantomLib.phantomHarmonySetUserRules(userRules);
+          console.info(`[Phantom] user rules rc=${rulesRc}`);
+        } catch (e) {
+          // Rules are optional. A NAPI/config failure must not tear down an
+          // otherwise usable VPN after the system has already created the TUN.
+          console.error('[Phantom] user rules failed: ' + PhantomVpnExtensionAbility.errorText(e));
+        }
       }
-      const rc: number = phantomLib.phantomHarmonyStart(tunFd, request.uri, request.mode);
+      let rc: number = -1;
+      try {
+        rc = phantomLib.phantomHarmonyStart(tunFd, request.uri, request.mode);
+      } catch (e) {
+        this.publishError(
+          'phantomHarmonyStart threw: ' + PhantomVpnExtensionAbility.errorText(e),
+        );
+        this.vpnConn?.destroy().catch((destroyError: Object) => {
+          console.error(
+            '[Phantom] destroy after thrown start: ' +
+              PhantomVpnExtensionAbility.errorText(destroyError),
+          );
+        });
+        return;
+      }
       console.info(`[Phantom] phantomHarmonyStart rc=${rc}`);
       if (rc !== 0) {
         this.publishError(`phantomHarmonyStart failed rc=${rc}`);
         // Drop the vNIC again so the system VPN icon does not linger.
         this.vpnConn?.destroy().catch((e: Object) => {
-          console.error('[Phantom] destroy after failed start: ' + JSON.stringify(e));
+          console.error(
+            '[Phantom] destroy after failed start: ' +
+              PhantomVpnExtensionAbility.errorText(e),
+          );
         });
         return;
       }
@@ -182,9 +210,18 @@ export default class PhantomVpnExtensionAbility extends VpnExtensionAbility {
       publishStatus(this.filesDir, VpnStatus.Running, '');
       this.startBridge();
     }).catch((e: Object) => {
-      console.error('[Phantom] TUN create failed: ' + JSON.stringify(e));
-      publishStatus(this.filesDir, VpnStatus.Error, 'TUN create failed: ' + JSON.stringify(e));
+      const message = PhantomVpnExtensionAbility.errorText(e);
+      console.error('[Phantom] TUN create failed: ' + message);
+      publishStatus(this.filesDir, VpnStatus.Error, 'TUN create failed: ' + message);
     });
+  }
+
+  private static errorText(error: Object): string {
+    if (error instanceof Error && error.message.length > 0) {
+      return error.message;
+    }
+    const text = String(error);
+    return text.length > 0 && text !== '[object Object]' ? text : 'unknown native error';
   }
 
   onDestroy(): void {

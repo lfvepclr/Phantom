@@ -16,6 +16,8 @@ RUST_DIR="${HARMONY_DIR}/rust"
 TARGET="${TARGET:-aarch64-unknown-linux-ohos}"
 BUILD_MODE="${BUILD_MODE:-release}"
 
+python3 "${PROJECT_ROOT}/scripts/check-harmony-napi-obfuscation.py"
+
 cd "$RUST_DIR"
 
 # The OHOS clang lives inside the DevEco Studio SDK, and its path differs
@@ -35,6 +37,9 @@ if [[ -z "${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER:-}" ]]; then
     candidate="$(find "$root" -maxdepth 6 -type f -name 'aarch64-unknown-linux-ohos-clang' 2>/dev/null | head -1)"
     if [[ -n "$candidate" ]]; then
       export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER="$candidate"
+      if [[ -z "${OHOS_NDK_HOME:-}" ]]; then
+        export OHOS_NDK_HOME="$(cd "$(dirname "$candidate")/../../.." && pwd)"
+      fi
       echo "[build-harmony] OHOS linker: $candidate"
       break
     fi
@@ -54,13 +59,12 @@ MSG
   exit 1
 fi
 
-CARGO_ARGS=()
-if [[ "$BUILD_MODE" == "release" ]]; then
-    CARGO_ARGS+=(--release)
-fi
-
 echo "[build-harmony] Building phantom-harmony for ${TARGET} (${BUILD_MODE})"
-cargo build --target "${TARGET}" "${CARGO_ARGS[@]}"
+if [[ "$BUILD_MODE" == "release" ]]; then
+    cargo build --target "${TARGET}" --release
+else
+    cargo build --target "${TARGET}"
+fi
 
 # ArkTS imports the NAPI module as `libphantom_harmony.so` from the
 # standard native-libs location: entry/libs/arm64-v8a/. (rawfile is NOT

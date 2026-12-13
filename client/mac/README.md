@@ -354,6 +354,7 @@ scripts/build-mac.sh
 |------|------|------|
 | `permissionDenied` | 沙箱里裸 `swift` 受限 | 改用 `xcrun swift` |
 | `dyld: Library not loaded` | 签名缺失 | 重跑 `PhantomMacBuilder` |
+| APP 启动即报 `Library not loaded .../target/release/deps/libphantom_client.dylib` | Builder 只改了 dylib 自身 `LC_ID_DYLIB`，没有改主程序的 `LC_LOAD_DYLIB` | Builder 现在读取主程序实际 `otool -L` 引用并统一改为 `@rpath/libphantom_client.dylib`，随后再次检查无绝对路径 |
 | 菜单栏只有黑块 / 看不出状态 | 用彩色 `Shape` 当菜单栏图标，被模板渲染抹平 | 图标已改为 `MenuBarGlyph` 绘制的模板图，按形状区分状态 |
 | Finder 里还是旧图标 | LaunchServices 图标缓存 | `scripts/build-mac.sh --install` 或 `lsregister -f` 后 `killall Dock` |
 | 主窗口图标是旧彩色插图 | 曾硬编码 `MenuBarIcon.png` | 已改用 `NSApplication.shared.applicationIconImage`（即 `AppIcon.icns`） |
