@@ -332,6 +332,7 @@ where
             accept_result = listener.accept() => {
                 match accept_result {
                     Ok((stream, _peer)) => {
+                        handler::configure_tcp_relay_socket(&stream);
                         let sk = secret_key;
                         let peer_psk = psk.clone();
                         let allowed = allowed_clients.clone();

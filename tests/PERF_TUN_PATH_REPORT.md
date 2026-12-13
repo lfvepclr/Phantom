@@ -15,19 +15,24 @@
 | 工具 | 用途 |
 |---|---|
 | `scripts/tun-trace-report.py` | 分析拉回的 `phantom_tun_trace.log`：每流有效/重复字节、重传速率、注入间隔直方图、结束原因、PASS/FAIL（`--json` 可机读） |
-| `scripts/harmony-bench.sh` | 真机采样：每秒 `ifconfig vpn-tun` + 前后 stats 快照 + 拉 trace + 调用分析器，输出并可选追加报告行 |
+| `scripts/harmony-bench.sh` | 真机采样：每秒 `ifconfig vpn-tun` + 前后 stats/route 增量 + VPN 扩展 CPU/RSS + cipher/hardware-AES 日志 + 拉 trace/分析器，输出并可选追加报告行；无设备时 8 秒内明确退出 |
 | `scripts/speedtest.sh` | Mac 侧三档锚点（`--loopback` / `--uri … --origin vps` / Cloudflare），`--out` 追加报告行 |
 
 复现：
 
 ```bash
 # 真机（先用手机浏览器播放视频，脚本同时采样）
-scripts/harmony-bench.sh --label "video 1080p" --seconds 60
+scripts/harmony-bench.sh --label "video 1080p" --seconds 60 --transport tcp --mode smart
 
 # Mac 对照
 scripts/speedtest.sh --loopback --rounds 3
 scripts/speedtest.sh --uri "<URI>" --origin vps --vps-host root@HOST --rounds 3 --check-unblock
 ```
+
+> 2026-12-13：H1 采集增强已完成。当前 `hdc list targets` 无设备（HDC 服务不可用），
+> 因此 H2/H3 的鸿蒙真机 TCP/QUIC、Direct CPU 与 hardware-AES 数据仍为阻塞项；不能用
+> 服务器侧 x86 结果代替。服务器固定 origin 的 TCP/QUIC 对照见
+> [`PERF_SERVER_RELAY_REPORT.md`](PERF_SERVER_RELAY_REPORT.md)。
 
 ## 基线（修复前，真机实测）
 
@@ -80,12 +85,12 @@ scripts/speedtest.sh --uri "<URI>" --origin vps --vps-host root@HOST --rounds 3 
 > USB 也不可见）**，因此真机复测行留空，待设备重新连上后按下面的命令补齐；
 > 修复前的真机证据已在上一节给出。
 
-| 时间 | 场景 | 平均下行 (B/s) | 中位下行 (B/s) | TX dropped | 重传/分钟 | 重复 / 有效 | 判定 |
-|---|---|---|---|---|---|---|---|
-| 2026-09-12 23:18 | `dl.google.com` 66 MB 下载 | 218167 (≈213 KB/s) | 202598 (≈198 KB/s) | +0 | 4.82 | 0.01 MB / 25.21 MB | **PASS** |
-| 2026-09-12 23:32 | 浏览器播放 YouTube 视频（`m.youtube.com`） | 363709 (≈355 KB/s) | 404595 (≈395 KB/s) | +0 | 0.64 | ≈0 MB / 20.93 MB | **PASS** |
-| — | 应用内测速（SOCKS5 对照） | — | — | — | — | — | 待测 |
-| — | 空闲 60 s | — | — | — | — | — | 待测 |
+| 时间 | 场景 | 传输/分流 | 平均下行 (B/s) | 中位下行 (B/s) | TX dropped | 重传/分钟 | 重复 / 有效 | route proxy / direct | CPU / RSS 增量 | 判定 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-09-12 23:18 | `dl.google.com` 66 MB 下载 | — | 218167 (≈213 KB/s) | 202598 (≈198 KB/s) | +0 | 4.82 | 0.01 MB / 25.21 MB | — | — | **PASS** |
+| 2026-09-12 23:32 | 浏览器播放 YouTube 视频（`m.youtube.com`） | — | 363709 (≈355 KB/s) | 404595 (≈395 KB/s) | +0 | 0.64 | ≈0 MB / 20.93 MB | — | — | **PASS** |
+| — | 应用内测速（SOCKS5 对照） | — | — | — | — | — | — | — | — | 待测 |
+| — | 空闲 60 s | — | — | — | — | — | — | — | — | 待测 |
 
 下载工况的逐秒形态（来自 `tun.csv`）：起步 131 KB/s、中位 198 KB/s、末段 **329–334 KB/s**
 （即贴到 3 Mbps 上行上限），全程 `vpn-tun` RX/TX dropped 增量为 0，重复注入 0.01 MB /
@@ -140,10 +145,11 @@ hdc -t <设备号> install -r client/harmony/entry/build/default/outputs/default
 # 2) 打开 App → 连接详情 → 打开「记录 TUN 追踪」（状态会持久化），然后「启动」
 #    隧道（每次启动都会截断 trace 文件，所以一次工况对应一份 trace）
 # 3) 依次跑四个 60 s 工况（脚本会提示何时开始播放/下载）
-scripts/harmony-bench.sh --label "video 1080p"   --seconds 60 --out tests/PERF_TUN_PATH_REPORT.md
-scripts/harmony-bench.sh --label "dl.google.com" --seconds 60 --out tests/PERF_TUN_PATH_REPORT.md
-scripts/harmony-bench.sh --label "in-app speedtest" --seconds 60 --out tests/PERF_TUN_PATH_REPORT.md
-scripts/harmony-bench.sh --label "idle"          --seconds 60 --out tests/PERF_TUN_PATH_REPORT.md
+scripts/harmony-bench.sh --label "video 1080p"   --seconds 60 --transport tcp --mode smart --out tests/PERF_TUN_PATH_REPORT.md
+scripts/harmony-bench.sh --label "video 1080p"   --seconds 60 --transport quic --mode smart --out tests/PERF_TUN_PATH_REPORT.md
+scripts/harmony-bench.sh --label "dl.google.com" --seconds 60 --transport tcp --mode proxy --out tests/PERF_TUN_PATH_REPORT.md
+scripts/harmony-bench.sh --label "domestic direct" --seconds 60 --transport tcp --mode direct --out tests/PERF_TUN_PATH_REPORT.md
+scripts/harmony-bench.sh --label "idle"          --seconds 60 --transport tcp --mode smart --out tests/PERF_TUN_PATH_REPORT.md
 ```
 
 ## 验收阈值（与计划一致）

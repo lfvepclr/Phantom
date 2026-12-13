@@ -543,6 +543,29 @@ cargo test -p phantom-client
 # Run Tests on Device
 ```
 
+### 真机传输 A/B 与资源采样
+
+`scripts/harmony-bench.sh` 在场景运行期间每秒读取 `vpn-tun`，并在前后采集
+`route_proxy` / `route_direct` 增量、VPN 扩展进程 CPU ticks 与 RSS、客户端协商的
+cipher（含 `hardware AES: yes/no`）、外层 TCP 重传、TUN drop、trace 重传和重复注入。
+传输协议与分流模式必须显式标注，避免把 TCP/QUIC 或 Direct/Proxy 的数据混在同一结论里：
+
+```bash
+scripts/harmony-bench.sh --label "youtube 60s" --seconds 60 \
+  --transport tcp --mode smart --out tests/PERF_TUN_PATH_REPORT.md
+
+scripts/harmony-bench.sh --label "youtube 60s" --seconds 60 \
+  --transport quic --mode smart --out tests/PERF_TUN_PATH_REPORT.md
+
+scripts/harmony-bench.sh --label "domestic direct" --seconds 60 \
+  --transport tcp --mode direct --out tests/PERF_TUN_PATH_REPORT.md
+```
+
+每次测速前重启隧道以截断 trace，并保证同一组 A/B 使用同一手机、服务器和目标。
+TCP/QUIC 各至少跑 3 轮；只有 QUIC 中位吞吐或 TTFB 改善至少 20%，或卡顿/重复注入
+下降至少 50% 时才建议移动端默认切到 QUIC。Direct 场景还必须确认 `route_proxy`
+不增长。没有 `hdc` 真机连接时脚本会直接退出，不能用空数据代替实测。
+
 ## 安装与部署
 
 ### HDC 命令行（真机）

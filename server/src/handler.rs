@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use bytes::{Bytes, BytesMut};
+use bytes::BytesMut;
 use phantom_core::CipherPreference;
 use phantom_core::constants::{HANDSHAKE_TIMEOUT_SECS, MAX_FRAME_PAYLOAD};
 use phantom_core::crypto::cipher::CipherSuite;
@@ -13,6 +13,39 @@ use phantom_core::protocol::{Frame, TargetAddr};
 use phantom_core::{PhantomError, Result};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
+
+/// A relay with no bytes in either direction is dead even if both peers still
+/// hold their sockets open. This bounds leaked tasks after lost clients and
+/// dead targets without interrupting active streams, because the timer resets
+/// on every successful read.
+const RELAY_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// After the target sends FIN, a well-behaved client normally answers with FIN
+/// promptly. Keep a short grace period for legitimate half-close traffic, then
+/// reap the flow so TCP `CLOSE_WAIT` cannot accumulate indefinitely.
+const TCP_HALF_CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Apply the low-latency and dead-peer settings shared by accepted tunnel
+/// connections and their upstream target sockets.
+pub(crate) fn configure_tcp_relay_socket(stream: &TcpStream) {
+    if let Err(error) = stream.set_nodelay(true) {
+        tracing::debug!("TCP_NODELAY not set on relay socket: {error}");
+    }
+
+    let socket = socket2::SockRef::from(stream);
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(std::time::Duration::from_secs(60))
+        .with_interval(std::time::Duration::from_secs(10))
+        .with_retries(3);
+    if let Err(error) = socket.set_tcp_keepalive(&keepalive) {
+        tracing::debug!("TCP keepalive not set on relay socket: {error}");
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Err(error) = socket.set_tcp_user_timeout(Some(RELAY_IDLE_TIMEOUT)) {
+        tracing::debug!("TCP_USER_TIMEOUT not set on relay socket: {error}");
+    }
+}
 
 /// Handle a single TCP-like connection with full Noise handshake.
 /// Backward compatible with v2 clients.
@@ -178,6 +211,7 @@ where
             return Ok(());
         }
     };
+    configure_tcp_relay_socket(&target_stream);
 
     if frame_writer
         .write_frame(&Frame::ack(syn_frame.stream_id))
@@ -256,10 +290,17 @@ where
     let resp_socket = Arc::new(socket);
     let send_socket = Arc::clone(&resp_socket);
     let mut fw = frame_writer;
-    let recv_handle = tokio::spawn(async move {
-        let mut buf = vec![0u8; MAX_FRAME_PAYLOAD];
-        while let Ok((n, _peer)) = resp_socket.recv_from(&mut buf).await {
-            let data = Bytes::copy_from_slice(&buf[..n]);
+    let mut recv_handle = tokio::spawn(async move {
+        let mut buf = bytes::BytesMut::with_capacity(MAX_FRAME_PAYLOAD);
+        loop {
+            buf.clear();
+            buf.resize(MAX_FRAME_PAYLOAD, 0);
+            let received =
+                tokio::time::timeout(RELAY_IDLE_TIMEOUT, resp_socket.recv_from(&mut buf)).await;
+            let Ok(Ok((n, _peer))) = received else {
+                break;
+            };
+            let data = buf.split_to(n).freeze();
             let frame = Frame {
                 version: phantom_core::constants::PROTOCOL_VERSION,
                 stream_id,
@@ -274,8 +315,16 @@ where
 
     // Read frames from client: UDP|DATA → send via socket, FIN → stop.
     loop {
-        let frame = match frame_reader.read_frame().await {
-            Ok(f) => f,
+        let frame = tokio::select! {
+            frame = frame_reader.read_frame() => frame,
+            _ = &mut recv_handle => break,
+            _ = tokio::time::sleep(RELAY_IDLE_TIMEOUT) => {
+                tracing::debug!("UDP relay idle timeout (stream={})", stream_id);
+                break;
+            }
+        };
+        let frame = match frame {
+            Ok(frame) => frame,
             Err(_) => break,
         };
         if frame.flags.contains(FrameFlags::DATA) && frame.flags.contains(FrameFlags::UDP) {
@@ -285,6 +334,7 @@ where
         }
     }
 
+    recv_handle.abort();
     let _ = recv_handle.await;
     Ok(())
 }
@@ -344,9 +394,9 @@ where
         let mut total_down: u64 = 0;
         loop {
             buf.clear();
-            let n = target_read
-                .read_buf(&mut buf)
+            let n = tokio::time::timeout(RELAY_IDLE_TIMEOUT, target_read.read_buf(&mut buf))
                 .await
+                .map_err(|_| PhantomError::Timeout)?
                 .map_err(PhantomError::Io)?;
             if n == 0 {
                 break;
@@ -367,7 +417,9 @@ where
     let from_tunnel = async {
         let mut total_up: u64 = 0;
         loop {
-            let frame = frame_reader.read_frame().await?;
+            let frame = tokio::time::timeout(RELAY_IDLE_TIMEOUT, frame_reader.read_frame())
+                .await
+                .map_err(|_| PhantomError::Timeout)??;
             if frame.flags.contains(FrameFlags::DATA) {
                 total_up += frame.payload.len() as u64;
                 target_write
@@ -386,8 +438,32 @@ where
         Ok::<_, PhantomError>(())
     };
 
-    tokio::try_join!(to_tunnel, from_tunnel)?;
-    Ok(())
+    tokio::pin!(to_tunnel, from_tunnel);
+    tokio::select! {
+        result = &mut to_tunnel => {
+            match result {
+                Ok(()) => {
+                    match tokio::time::timeout(TCP_HALF_CLOSE_GRACE, &mut from_tunnel).await {
+                        Ok(result) => result,
+                        Err(_) => {
+                            tracing::debug!(
+                                "TCP relay half-close grace expired (target={})",
+                                target_addr
+                            );
+                            Ok(())
+                        }
+                    }
+                }
+                Err(error) => Err(error),
+            }
+        }
+        result = &mut from_tunnel => {
+            match result {
+                Ok(()) => to_tunnel.await,
+                Err(error) => Err(error),
+            }
+        }
+    }
 }
 
 /// Handle a Hello verification frame: probe the public internet and echo the
@@ -548,6 +624,11 @@ async fn http_probe(url: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use phantom_core::protocol::codec::{
+        FrameReader, FrameWriter, PlainMessageReader, PlainMessageWriter,
+    };
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
 
     #[test]
     fn decode_udp_syn_empty() {
@@ -650,5 +731,168 @@ mod tests {
         assert_eq!(targets.len(), 4);
         assert!(targets.iter().all(|t| t.starts_with("http://")));
         assert!(targets.iter().all(|t| !t.contains('5')));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn udp_relay_reaps_receiver_after_client_fin_with_silent_target() {
+        let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target.local_addr().unwrap();
+
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (client_read, client_write) = tokio::io::split(client_io);
+        let mut client_frames = FrameWriter::new(PlainMessageWriter::new(client_write));
+        let _client_read = client_read;
+        let (server_read, server_write) = tokio::io::split(server_io);
+        let reader = FrameReader::new(PlainMessageReader::new(server_read));
+        let writer = FrameWriter::new(PlainMessageWriter::new(server_write));
+
+        let target_addr_wire = TargetAddr::IPv4(
+            match target_addr.ip() {
+                std::net::IpAddr::V4(ip) => ip.octets(),
+                _ => panic!("IPv4 target expected"),
+            },
+            target_addr.port(),
+        );
+        let mut syn_payload = target_addr_wire.encode().to_vec();
+        syn_payload.extend_from_slice(b"silent");
+
+        let relay = tokio::spawn(udp_relay(Frame::syn(7, syn_payload), reader, writer));
+
+        let mut target_buf = [0u8; 64];
+        let _ = tokio::time::timeout(Duration::from_secs(1), target.recv_from(&mut target_buf))
+            .await
+            .expect("initial UDP datagram was not forwarded");
+
+        client_frames.write_frame(&Frame::fin(7)).await.unwrap();
+
+        if tokio::time::timeout(Duration::from_secs(1), relay)
+            .await
+            .is_err()
+        {
+            panic!("UDP relay did not release its receive task after client FIN");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn udp_flows_to_port(port: u16) -> usize {
+        let suffix = format!(":{port:04X}");
+        std::fs::read_to_string("/proc/net/udp")
+            .unwrap_or_default()
+            .lines()
+            .skip(1)
+            .filter(|line| {
+                line.split_whitespace()
+                    .nth(2)
+                    .is_some_and(|remote| remote.ends_with(&suffix))
+            })
+            .count()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hundred_silent_udp_flows_leave_no_sockets_behind() {
+        let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target.local_addr().unwrap();
+        let target_addr_wire = TargetAddr::IPv4(
+            match target_addr.ip() {
+                std::net::IpAddr::V4(ip) => ip.octets(),
+                _ => panic!("IPv4 target expected"),
+            },
+            target_addr.port(),
+        );
+        let mut syn_payload = target_addr_wire.encode().to_vec();
+        syn_payload.extend_from_slice(b"silent");
+        let before = udp_flows_to_port(target_addr.port());
+
+        for stream_id in 0..100 {
+            let (client_io, server_io) = tokio::io::duplex(4096);
+            let (client_read, client_write) = tokio::io::split(client_io);
+            let mut client_frames = FrameWriter::new(PlainMessageWriter::new(client_write));
+            client_frames
+                .write_frame(&Frame::syn(stream_id, syn_payload.clone()))
+                .await
+                .unwrap();
+            client_frames
+                .write_frame(&Frame::fin(stream_id))
+                .await
+                .unwrap();
+            let _client_read = client_read;
+
+            let (server_read, server_write) = tokio::io::split(server_io);
+            let reader = FrameReader::new(PlainMessageReader::new(server_read));
+            let writer = FrameWriter::new(PlainMessageWriter::new(server_write));
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                udp_relay(Frame::syn(stream_id, syn_payload.clone()), reader, writer),
+            )
+            .await
+            .expect("UDP relay did not reap a silent target");
+        }
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let after = udp_flows_to_port(target_addr.port());
+        assert!(
+            after <= before + 5,
+            "leaked UDP sockets: before={before}, after={after}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tcp_relay_reaps_target_after_bounded_half_close() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener_addr = listener.local_addr().unwrap();
+        let target_fin = tokio::spawn(async move {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            peer.shutdown().await.unwrap();
+            // Keep the accepted socket in CLOSE_WAIT long enough for the relay
+            // to observe EOF from its target side.
+            tokio::time::sleep(Duration::from_secs(20)).await;
+        });
+
+        let target_stream = TcpStream::connect(listener_addr).await.unwrap();
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (client_read, _client_write) = tokio::io::split(client_io);
+        let mut client_frames = FrameReader::new(PlainMessageReader::new(client_read));
+        let (server_read, server_write) = tokio::io::split(server_io);
+        let reader = FrameReader::new(PlainMessageReader::new(server_read));
+        let writer = FrameWriter::new(PlainMessageWriter::new(server_write));
+        let target_addr = TargetAddr::IPv4([127, 0, 0, 1], listener_addr.port());
+
+        let relay =
+            tokio::spawn(
+                async move { relay(target_stream, reader, writer, 9, &target_addr).await },
+            );
+
+        // The server must relay target EOF as a FIN frame, then reap the task
+        // after its bounded half-close grace even if the client never sends FIN.
+        let fin = tokio::time::timeout(Duration::from_secs(2), client_frames.read_frame())
+            .await
+            .expect("server did not forward target EOF")
+            .unwrap();
+        assert_eq!(fin.stream_id, 9);
+        assert!(fin.flags.contains(FrameFlags::FIN));
+
+        if tokio::time::timeout(Duration::from_secs(17), relay)
+            .await
+            .is_err()
+        {
+            panic!("TCP relay remained stuck after target FIN");
+        }
+        target_fin.abort();
+    }
+
+    #[tokio::test]
+    async fn tcp_relay_socket_enables_nodelay() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept = tokio::spawn(async move { listener.accept().await.unwrap().0 });
+        let client = TcpStream::connect(addr).await.unwrap();
+        let accepted = accept.await.unwrap();
+
+        configure_tcp_relay_socket(&accepted);
+        configure_tcp_relay_socket(&client);
+
+        assert!(accepted.nodelay().unwrap());
+        assert!(client.nodelay().unwrap());
     }
 }

@@ -1769,6 +1769,7 @@ dependencies = [
  "qr2term",
  "quinn",
  "serde_json",
+ "socket2 0.6.5",
  "tokio",
  "tokio-uring",
  "tracing",

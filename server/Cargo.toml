@@ -27,6 +27,7 @@ anyhow = { workspace = true }
 quinn = { workspace = true }
 qr2term = { workspace = true }
 serde_json = { workspace = true }
+socket2 = { workspace = true }
 
 # tokio-uring needs glibc's statx bindings, which the musl libc crate does
 # not provide — the io-uring feature is therefore limited to gnu targets.

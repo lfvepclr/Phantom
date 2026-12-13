@@ -14,14 +14,14 @@
 //! the user is prompted for port / IP / cipher / protocol on stdin.
 
 use anyhow::{Context, Result, anyhow, bail};
-use phantom_core::transport::{try_bind_quic_with_fallback, try_bind_tcp_with_fallback};
+use phantom_core::transport::try_bind_tcp_with_fallback;
 
 use phantom_core::{
     CipherPreference, KeyPair, Psk, QuicConfig, ServerConfig, ServerEntry, ServerIdentity,
     TransportProtocol, build_phantom_uri, parse_phantom_uri,
 };
 use std::io::{IsTerminal, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -112,7 +112,7 @@ pub async fn prepare_auto(opts: &AutoOptions) -> Result<PreparedServer> {
     let start_port = opts.start_port();
     let max_tries = opts.max_tries();
 
-    let (bound_port, _proto_ctx) = probe_port(protocol, start_port, max_tries, &identity, cipher)
+    let (bound_port, _proto_ctx) = probe_port(protocol, start_port, max_tries)
         .await
         .with_context(|| format!("failed to find a free port starting at {start_port}"))?;
 
@@ -393,8 +393,6 @@ async fn probe_port(
     protocol: TransportProtocol,
     start_port: u16,
     max_tries: u16,
-    identity: &ServerIdentity,
-    cipher: CipherPreference,
 ) -> Result<(u16, ProtocolContext)> {
     let start = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), start_port);
     match protocol {
@@ -408,18 +406,32 @@ async fn probe_port(
             Ok((bound.port(), ProtocolContext::Tcp))
         }
         TransportProtocol::Quic => {
-            // The probe binds a real Noise-authenticated endpoint, so it needs
-            // real key material; the listener is dropped right after the port
-            // check and the runtime rebinds with the same identity. An ASCON +
-            // QUIC combination surfaces here as a clear config error at
-            // bootstrap instead of at first connect.
-            let auth =
-                phantom_core::QuicAuth::server(identity.keys.secret, identity.psk.clone(), cipher);
-            let (_listener, bound) =
-                try_bind_quic_with_fallback(start, max_tries, &auth, &QuicConfig::default())
-                    .await
-                    .map_err(|e| anyhow!("{e}"))?;
-            Ok((bound.port(), ProtocolContext::Quic))
+            // Probe with a raw UDP socket. Creating a full Quinn endpoint and
+            // dropping it immediately leaves background driver tasks holding
+            // the socket for a short time, so the real endpoint rebind below
+            // can fail with EADDRINUSE even though the port was "free".
+            let mut last_error = None;
+            for offset in 0..max_tries {
+                let port = start_port.saturating_add(offset);
+                let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
+                match UdpSocket::bind(addr) {
+                    Ok(socket) => {
+                        drop(socket);
+                        return Ok((port, ProtocolContext::Quic));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                        last_error = Some(error);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            bail!(
+                "No free QUIC port in {start_port}..{}: {}",
+                start_port.saturating_add(max_tries.saturating_sub(1)),
+                last_error
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "AddrInUse".to_string())
+            )
         }
     }
 }
@@ -541,13 +553,23 @@ fn print_summary(info: SummaryInfo<'_>) {
     println!("  config file  : {}", info.toml_path.display());
     println!("  whitelist    : {} ({})", info.toml_path.display(), mode);
     println!("  bind address : {}", info.bind);
-    println!("  URI link     : {}", info.uri);
-    println!();
-    println!("Scan the QR code below with a Phantom client to import the URI:");
-    print_qr_code(info.uri);
-    println!();
-    println!("Or copy it manually:");
-    println!("  phantom client --server \"{}\"", info.uri);
+    if std::io::stdout().is_terminal() {
+        println!("  URI link     : {}", info.uri);
+        println!();
+        println!("Scan the QR code below with a Phantom client to import the URI:");
+        print_qr_code(info.uri);
+        println!();
+        println!("Or copy it manually:");
+        println!("  phantom client --server \"{}\"", info.uri);
+    } else {
+        // Managed services redirect stdout to a persistent log. The URI carries
+        // the PSK, so never copy it into that log; the operator can read the
+        // 0600 server.toml file instead.
+        println!(
+            "  URI link     : redacted in non-interactive output; see {}",
+            info.toml_path.display()
+        );
+    }
     println!();
 }
 
@@ -668,6 +690,21 @@ mod tests {
         assert_eq!(o.max_tries(), 3);
         assert_eq!(o.cipher(), CipherPreference::Aes256Gcm);
         assert_eq!(o.protocol(), TransportProtocol::Quic);
+    }
+
+    #[tokio::test]
+    async fn quic_probe_releases_udp_port_immediately() {
+        // A TCP listener may share the numeric port with QUIC; the probe must
+        // only test the UDP namespace and release its socket before the real
+        // Quinn endpoint is constructed.
+        let tcp = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        let (probed, context) = probe_port(TransportProtocol::Quic, port, 1).await.unwrap();
+
+        assert_eq!(probed, port);
+        assert!(matches!(context, ProtocolContext::Quic));
+        UdpSocket::bind((Ipv4Addr::UNSPECIFIED, probed)).unwrap();
+        drop(tcp);
     }
 
     #[test]

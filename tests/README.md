@@ -11,7 +11,7 @@
 | `tests/` | 集成用例，一文件一主题（见下表） |
 | `e2e/` | 手工/半自动脚本与数据面验证工具（`minihttpd.rs`、`lossy_proxy.rs`、各 `stage-*.sh`、`bench-*.sh`） |
 | `bench/` | 性能基准，见 [bench/README.md](bench/README.md) |
-| `*.md` | 测试与性能报告：`E2E_TEST_PLAN.md`、`E2E_CIPHER_REPORT.md`、`PERF_OPTIMIZATION_REPORT.md`、`PERF_TUN_PATH_REPORT.md` |
+| `*.md` | 测试与性能报告：`E2E_TEST_PLAN.md`、`E2E_CIPHER_REPORT.md`、`PERF_OPTIMIZATION_REPORT.md`、`PERF_TUN_PATH_REPORT.md`、`PERF_SERVER_RELAY_REPORT.md` |
 
 ## 用例索引（`tests/`）
 
